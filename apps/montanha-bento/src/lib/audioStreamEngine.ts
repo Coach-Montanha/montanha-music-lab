@@ -2,7 +2,7 @@
 
 export type StreamResult =
   | { kind: 'audio'; url: string; duration?: number; source: string; isPreview?: boolean }
-  | { kind: 'youtube'; videoId: string; duration?: number }
+  | { kind: 'youtube'; videoId: string; fallbackVideoIds?: string[]; duration?: number }
   | { kind: 'unavailable' };
 
 const resolved = new Map<string, StreamResult>();
@@ -125,11 +125,13 @@ export interface YouTubeCallbacks {
 export class YouTubeAdapter {
   private player: any = null;
   private currentVid: string | null = null;
+  private fallbackIds: string[] = [];
 
   constructor(private host: HTMLElement, private cb: YouTubeCallbacks) {}
 
-  async play(videoId: string, volumePercent?: number): Promise<void> {
+  async play(videoId: string, volumePercent?: number, fallbackVideoIds?: string[]): Promise<void> {
     await loadYouTubeApi();
+    this.fallbackIds = Array.isArray(fallbackVideoIds) ? [...fallbackVideoIds] : [];
 
     if (this.player && typeof this.player.loadVideoById === 'function') {
       try {
@@ -179,7 +181,19 @@ export class YouTubeAdapter {
             if (e.data === 1) this.cb.onPlaying?.(); // PLAYING
             if (e.data === 2) this.cb.onPaused?.(); // PAUSED
           },
-          onError: (e: { data: number }) => this.cb.onError(e.data),
+          onError: (e: { data: number }) => {
+            const nextFallback = this.fallbackIds.shift();
+            if (nextFallback && this.player && typeof this.player.loadVideoById === 'function') {
+              try {
+                console.warn(`[YouTubeAdapter] videoId ${this.currentVid} falhou (code ${e.data}), tentando fallback ${nextFallback}`);
+                this.currentVid = nextFallback;
+                this.player.loadVideoById(nextFallback);
+                this.player.playVideo?.();
+                return;
+              } catch {}
+            }
+            this.cb.onError(e.data);
+          },
         },
       });
     });

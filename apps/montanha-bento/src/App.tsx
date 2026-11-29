@@ -1622,8 +1622,9 @@ export default function App() {
   }, []);
 
   // Motor Transparente de Reprodução via YouTube IFrame API (Zero Erros de Bloqueio, 100% Catálogo Mundial)
-  const playInYouTube = async (targetSong: Song, explicitVideoId?: string, reqId?: number): Promise<boolean> => {
+  const playInYouTube = async (targetSong: Song, explicitVideoId?: string, reqId?: number, fallbackVideoIds?: string[]): Promise<boolean> => {
     let ytId = explicitVideoId || targetSong.youtubeId?.replace(/^yt-/, '').split('&')[0];
+    let fallbacks = Array.isArray(fallbackVideoIds) ? [...fallbackVideoIds] : [];
     if (!ytId || !/^[a-zA-Z0-9_-]{11}$/.test(ytId)) {
       try {
         const q = `${targetSong.artist || ''} ${targetSong.name || ''}`.trim();
@@ -1632,10 +1633,16 @@ export default function App() {
         });
         if (res.ok) {
           const data = await res.json();
-          const firstId = data?.results?.[0]?.id || data?.videoId;
+          const resultIds: string[] = Array.isArray(data?.results)
+            ? data.results.map((r: any) => r?.id).filter((id: any) => typeof id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(id))
+            : [];
+          const firstId = resultIds[0] || data?.videoId;
           if (firstId && /^[a-zA-Z0-9_-]{11}$/.test(firstId)) {
             ytId = firstId;
             targetSong.youtubeId = ytId;
+            if (fallbacks.length === 0 && resultIds.length > 1) {
+              fallbacks = resultIds.slice(1);
+            }
           }
         }
       } catch (err) {
@@ -1658,6 +1665,7 @@ export default function App() {
       }
 
       setActivePlayerType('youtube');
+      setDuration(targetSong.duration || 210);
       markSongAvailable(targetSong.id);
       consecutiveFailuresRef.current = 0;
       isSwitchingRef.current = false;
@@ -1669,7 +1677,7 @@ export default function App() {
 
       if (ytAdapterRef.current) {
         const targetVol = isMuted ? 0 : Math.round(volume * 100);
-        await ytAdapterRef.current.play(ytId, targetVol);
+        await ytAdapterRef.current.play(ytId, targetVol, fallbacks);
         return true;
       }
 
@@ -1850,7 +1858,7 @@ export default function App() {
         streamUrl = streamRes.url;
         streamDuration = streamRes.duration;
       } else if (streamRes.kind === 'youtube') {
-        const ytSuccess = await playInYouTube(song, streamRes.videoId, reqId);
+        const ytSuccess = await playInYouTube(song, streamRes.videoId, reqId, streamRes.fallbackVideoIds);
         if (ytSuccess) return;
       }
     } catch {}

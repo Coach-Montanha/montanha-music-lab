@@ -214,13 +214,14 @@ async function resolveAudius(title, artist, expectedDuration = 0) {
   }
 }
 
-// ---------- Resolvedor 3: YouTube (ID do vídeo para YouTubeAdapter oficial) ----------
+// ---------- Resolvedor 3: YouTube (ID do vídeo + fallbacks para YouTubeAdapter oficial) ----------
 async function resolveYouTube(title, artist, knownId) {
+  const candidates = [];
   if (knownId && /^[a-zA-Z0-9_-]{11}$/.test(knownId)) {
-    return { kind: 'youtube', videoId: knownId };
+    candidates.push(knownId);
   }
 
-  // Se houver YOUTUBE_API_KEY configurada, tenta primeiro a API oficial v3
+  // Se houver YOUTUBE_API_KEY configurada, tenta primeiro a API oficial v3 (com videoEmbeddable=true)
   const key = process.env.YOUTUBE_API_KEY;
   if (key) {
     try {
@@ -230,40 +231,60 @@ async function resolveYouTube(title, artist, knownId) {
         videoEmbeddable: 'true',
         videoSyndicated: 'true',
         videoCategoryId: '10',
-        maxResults: '3',
-        q: `${artist} ${title} official audio`,
+        maxResults: '5',
+        q: `${artist} ${title} audio`,
         key,
       });
       const r = await fetch(`https://www.googleapis.com/youtube/v3/search?${params}`, {
-        signal: AbortSignal.timeout(3000)
+        signal: AbortSignal.timeout(3500)
       });
       if (r.ok) {
         const { items = [] } = await r.json();
-        const videoId = items[0]?.id?.videoId;
-        if (videoId) return { kind: 'youtube', videoId };
+        for (const it of items) {
+          const vid = it?.id?.videoId;
+          if (vid && !candidates.includes(vid)) candidates.push(vid);
+        }
       }
     } catch {}
   }
 
-  // Fallback resiliente sem API key: busca pública via HTML scrape leve
-  try {
-    const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(`${artist} ${title} official`)}`;
-    const ytResp = await fetch(ytSearchUrl, {
-      signal: AbortSignal.timeout(3500),
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept-Language': 'en-US,en;q=0.9'
-      }
-    });
+  // Fallback resiliente sem API key: busca pública priorizando faixas de áudio (Topic/Audio são embedáveis)
+  if (candidates.length < 3) {
+    const queries = [`${artist} ${title} audio`, `${artist} ${title} official`];
+    for (const qText of queries) {
+      if (candidates.length >= 5) break;
+      try {
+        const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(qText)}`;
+        const ytResp = await fetch(ytSearchUrl, {
+          signal: AbortSignal.timeout(4000),
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Accept-Language': 'en-US,en;q=0.9'
+          }
+        });
 
-    if (ytResp.ok) {
-      const html = await ytResp.text();
-      const match = html.match(/"videoId":"([a-zA-Z0-9_-]{11})"/);
-      if (match && match[1]) {
-        return { kind: 'youtube', videoId: match[1] };
-      }
+        if (ytResp.ok) {
+          const html = await ytResp.text();
+          const regex = /"videoId":"([a-zA-Z0-9_-]{11})"/g;
+          let match;
+          while ((match = regex.exec(html)) !== null && candidates.length < 6) {
+            const vid = match[1];
+            if (vid && !candidates.includes(vid)) {
+              candidates.push(vid);
+            }
+          }
+        }
+      } catch {}
     }
-  } catch {}
+  }
+
+  if (candidates.length > 0) {
+    return {
+      kind: 'youtube',
+      videoId: candidates[0],
+      fallbackVideoIds: candidates.slice(1)
+    };
+  }
 
   return null;
 }
