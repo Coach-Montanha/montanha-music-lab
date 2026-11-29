@@ -1,9 +1,75 @@
 import { Song, SearchAlbum, SearchArtist, SearchPlaylist, CategorizedSearchResults } from '../types';
 
+export function normalizeSearchText(text: string): string {
+  return (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function createCombinedSignal(timeoutMs: number, externalSignal?: AbortSignal): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
+    }
+  };
+}
+
+function relevanceScore(queryNorm: string, primary: string, secondary?: string): number {
+  const p = normalizeSearchText(primary);
+  const s = secondary ? normalizeSearchText(secondary) : '';
+  if (p === queryNorm) return 100;
+  if (p.startsWith(queryNorm)) return 80;
+  if (p.includes(queryNorm)) return 60;
+  if (s === queryNorm) return 55;
+  if (s.startsWith(queryNorm)) return 45;
+  if (s.includes(queryNorm)) return 30;
+  return 0;
+}
+
+function rankSearchResults(results: CategorizedSearchResults, rawQuery: string): CategorizedSearchResults {
+  const qNorm = normalizeSearchText(rawQuery);
+  if (!qNorm) return results;
+
+  const sortByScore = <T,>(items: T[], getPrimary: (item: T) => string, getSecondary?: (item: T) => string): T[] =>
+    items
+      .map((item, idx) => ({
+        item,
+        idx,
+        score: relevanceScore(qNorm, getPrimary(item), getSecondary ? getSecondary(item) : undefined)
+      }))
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+      .map((entry) => entry.item);
+
+  return {
+    songs: sortByScore(results.songs || [], (s) => s.name, (s) => s.artist),
+    albums: sortByScore(results.albums || [], (a) => a.name, (a) => a.artist),
+    artists: sortByScore(results.artists || [], (a) => a.name),
+    playlists: sortByScore(results.playlists || [], (p) => p.name, (p) => p.creator)
+  };
+}
+
 // Busca categorizada completa (Músicas, Álbuns, Artistas e Playlists)
 export async function searchCategorized(
   query: string,
-  filterType: 'all' | 'songs' | 'albums' | 'artists' | 'playlists' = 'all'
+  filterType: 'all' | 'songs' | 'albums' | 'artists' | 'playlists' = 'all',
+  externalSignal?: AbortSignal
 ): Promise<CategorizedSearchResults> {
   const q = query.trim();
   const emptyResult: CategorizedSearchResults = {
@@ -13,7 +79,7 @@ export async function searchCategorized(
     playlists: []
   };
 
-  if (!q) return emptyResult;
+  if (!q || externalSignal?.aborted) return emptyResult;
 
   const apiType =
     filterType === 'songs'
@@ -27,9 +93,10 @@ export async function searchCategorized(
       : 'all';
 
   // 1. Tenta API Serverless /api/search (Deezer Ultra HD em alta fidelidade)
+  const apiReq = createCombinedSignal(8000, externalSignal);
   try {
     const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&type=${apiType}`, {
-      signal: AbortSignal.timeout(5000)
+      signal: apiReq.signal
     });
     if (res.ok) {
       const data = await res.json();
@@ -39,24 +106,33 @@ export async function searchCategorized(
         (data.artists && data.artists.length > 0) ||
         (data.playlists && data.playlists.length > 0)
       ) {
-        return {
-          songs: data.songs || [],
-          albums: data.albums || [],
-          artists: data.artists || [],
-          playlists: data.playlists || []
-        };
+        return rankSearchResults(
+          {
+            songs: data.songs || [],
+            albums: data.albums || [],
+            artists: data.artists || [],
+            playlists: data.playlists || []
+          },
+          q
+        );
       }
     }
-  } catch {}
+  } catch {
+  } finally {
+    apiReq.cleanup();
+  }
+
+  if (externalSignal?.aborted) return emptyResult;
 
   // 2. Fallback Aberto: iTunes API (CORS nativo sem servidor para Músicas, Álbuns e Artistas)
+  const itunesReq = createCombinedSignal(8000, externalSignal);
   try {
     const itunesPromises: Promise<any>[] = [];
 
     if (filterType === 'all' || filterType === 'songs') {
       itunesPromises.push(
         fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=25`, {
-          signal: AbortSignal.timeout(4000)
+          signal: itunesReq.signal
         })
           .then((r) => (r.ok ? r.json() : { results: [] }))
           .then((d) => ({
@@ -77,7 +153,7 @@ export async function searchCategorized(
     if (filterType === 'all' || filterType === 'albums') {
       itunesPromises.push(
         fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=album&limit=15`, {
-          signal: AbortSignal.timeout(4000)
+          signal: itunesReq.signal
         })
           .then((r) => (r.ok ? r.json() : { results: [] }))
           .then((d) => ({
@@ -98,7 +174,7 @@ export async function searchCategorized(
     if (filterType === 'all' || filterType === 'artists') {
       itunesPromises.push(
         fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=musicArtist&limit=12`, {
-          signal: AbortSignal.timeout(4000)
+          signal: itunesReq.signal
         })
           .then((r) => (r.ok ? r.json() : { results: [] }))
           .then((d) => ({
@@ -125,9 +201,12 @@ export async function searchCategorized(
     }
 
     if (result.songs.length > 0 || result.albums.length > 0 || result.artists.length > 0) {
-      return result;
+      return rankSearchResults(result, q);
     }
-  } catch {}
+  } catch {
+  } finally {
+    itunesReq.cleanup();
+  }
 
   return emptyResult;
 }

@@ -50,7 +50,8 @@ export async function fetchAudioStream(
   songName?: string,
   artistName?: string,
   fallbackAudioUrl?: string,
-  songId?: string
+  songId?: string,
+  expectedDuration?: number
 ): Promise<StreamResult> {
   const key = songId ?? `${artistName || ''}|${songName || ''}`;
   const cached = resolved.get(key);
@@ -59,9 +60,10 @@ export async function fetchAudioStream(
   try {
     const qs = new URLSearchParams({ title: songName ?? '', artist: artistName ?? '' });
     if (youtubeId) qs.set('youtubeId', youtubeId);
+    if (expectedDuration && expectedDuration > 0) qs.set('duration', String(Math.round(expectedDuration)));
 
     const r = await fetch(`/api/stream?${qs.toString()}`, {
-      signal: AbortSignal.timeout(9000)
+      signal: AbortSignal.timeout(10000)
     });
     if (r.ok) {
       const data = (await r.json()) as StreamResult;
@@ -126,14 +128,19 @@ export class YouTubeAdapter {
 
   constructor(private host: HTMLElement, private cb: YouTubeCallbacks) {}
 
-  async play(videoId: string): Promise<void> {
+  async play(videoId: string, volumePercent?: number): Promise<void> {
     await loadYouTubeApi();
 
     if (this.player && typeof this.player.loadVideoById === 'function') {
       try {
         this.currentVid = videoId;
         this.player.loadVideoById(videoId);
-        this.player.unMute?.();
+        if (volumePercent === 0) {
+          this.player.mute?.();
+        } else {
+          this.player.unMute?.();
+          if (typeof volumePercent === 'number') this.player.setVolume?.(volumePercent);
+        }
         this.player.playVideo?.();
         return;
       } catch (err) {
@@ -157,7 +164,12 @@ export class YouTubeAdapter {
         events: {
           onReady: (e: any) => {
             try {
-              e.target.unMute?.();
+              if (volumePercent === 0) {
+                e.target.mute?.();
+              } else {
+                e.target.unMute?.();
+                if (typeof volumePercent === 'number') e.target.setVolume?.(volumePercent);
+              }
               e.target.playVideo?.();
             } catch {}
             resolve();

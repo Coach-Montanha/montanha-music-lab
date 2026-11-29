@@ -51,7 +51,10 @@ import {
   CheckSquare,
   Square,
   ListOrdered,
-  Mic2
+  Mic2,
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 
 import { Song, Playlist, SearchAlbum, SearchArtist, SearchPlaylist, CategorizedSearchResults, RepeatMode } from './types';
@@ -68,7 +71,7 @@ import {
   isAlbertoUser
 } from './lib/supabase';
 import { extractPlaylistFromUrl } from './lib/playlistExtractor';
-import { universalSearch, searchCategorized, fetchEntityTracks } from './lib/searchEngine';
+import { universalSearch, searchCategorized, fetchEntityTracks, normalizeSearchText } from './lib/searchEngine';
 import { AuthModal } from './components/AuthModal';
 import { AuthGateway } from './components/AuthGateway';
 import { SettingsModal } from './components/SettingsModal';
@@ -228,6 +231,40 @@ export default function App() {
   });
 
   const [selectedPlaylist, setSelectedPlaylist] = useState<Playlist | null>(null);
+  const [playlistSortMode, setPlaylistSortMode] = useState<
+    'custom' | 'alpha_asc' | 'alpha_desc' | 'most_played' | 'least_played' | 'most_tracks' | 'recent'
+  >(() => {
+    try {
+      const saved = localStorage.getItem('montanha_playlist_sort_mode');
+      if (
+        saved === 'custom' ||
+        saved === 'alpha_asc' ||
+        saved === 'alpha_desc' ||
+        saved === 'most_played' ||
+        saved === 'least_played' ||
+        saved === 'most_tracks' ||
+        saved === 'recent'
+      ) {
+        return saved;
+      }
+    } catch {}
+    return 'custom';
+  });
+  const [songSortModes, setSongSortModes] = useState<
+    Record<string, 'custom' | 'alpha_asc' | 'alpha_desc' | 'artist_asc' | 'most_played' | 'least_played' | 'duration_desc' | 'duration_asc'>
+  >(() => {
+    try {
+      const saved = localStorage.getItem('montanha_song_sort_modes');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {}
+    return {};
+  });
+  const [isOrganizingPlaylists, setIsOrganizingPlaylists] = useState(false);
+  const [draggingPlaylistIdx, setDraggingPlaylistIdx] = useState<number | null>(null);
+  const [dragOverPlaylistIdx, setDragOverPlaylistIdx] = useState<number | null>(null);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
@@ -303,6 +340,11 @@ export default function App() {
       hlsRef.current = null;
     }
     const isHlsStream = url.includes('.m3u8');
+    if (url.startsWith('blob:') || url.startsWith('data:')) {
+      audio.removeAttribute('crossorigin');
+    } else {
+      audio.crossOrigin = 'anonymous';
+    }
     if (isHlsStream && !audio.canPlayType('application/vnd.apple.mpegurl') && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: false,
@@ -354,6 +396,9 @@ export default function App() {
     artists: [],
     playlists: []
   });
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchSeqRef = useRef<number>(0);
   // Gêneros Musicais & Descoberta Estilo eSound
   const [selectedGenre, setSelectedGenre] = useState<GenreCategory | null>(null);
 
@@ -483,6 +528,92 @@ export default function App() {
       return {};
     }
   });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('montanha_playlist_sort_mode', playlistSortMode);
+    } catch {}
+    if (playlistSortMode !== 'custom') {
+      setIsOrganizingPlaylists(false);
+    }
+  }, [playlistSortMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('montanha_song_sort_modes', JSON.stringify(songSortModes));
+    } catch {}
+  }, [songSortModes]);
+
+  const getPlaylistPlayCount = (pl: Playlist): number =>
+    (pl.songs || []).reduce((sum, s) => sum + (playCounts[s.id] || 0), 0);
+
+  const displayedPlaylists = useMemo(() => {
+    if (playlistSortMode === 'custom') return playlists;
+    const copy = [...playlists];
+    switch (playlistSortMode) {
+      case 'alpha_asc':
+        return copy.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+      case 'alpha_desc':
+        return copy.sort((a, b) => b.name.localeCompare(a.name, 'pt-BR', { sensitivity: 'base' }));
+      case 'most_played':
+        return copy.sort((a, b) => {
+          const diff = getPlaylistPlayCount(b) - getPlaylistPlayCount(a);
+          return diff !== 0 ? diff : (b.songs?.length || 0) - (a.songs?.length || 0);
+        });
+      case 'least_played':
+        return copy.sort((a, b) => {
+          const diff = getPlaylistPlayCount(a) - getPlaylistPlayCount(b);
+          return diff !== 0 ? diff : (a.songs?.length || 0) - (b.songs?.length || 0);
+        });
+      case 'most_tracks':
+        return copy.sort((a, b) => (b.songs?.length || 0) - (a.songs?.length || 0));
+      case 'recent':
+        return copy.sort((a, b) => (b.updatedAt || b.scannedAt || 0) - (a.updatedAt || a.scannedAt || 0));
+      default:
+        return playlists;
+    }
+  }, [playlists, playlistSortMode, playCounts]);
+
+  const songSortMode = selectedPlaylist ? (songSortModes[selectedPlaylist.id] || 'custom') : 'custom';
+
+  const displayedPlaylistSongs = useMemo(() => {
+    const songs = selectedPlaylist?.songs || [];
+    if (songSortMode === 'custom') return songs;
+    const copy = [...songs];
+    switch (songSortMode) {
+      case 'alpha_asc':
+        return copy.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
+      case 'alpha_desc':
+        return copy.sort((a, b) => b.name.localeCompare(a.name, 'pt-BR', { sensitivity: 'base' }));
+      case 'artist_asc':
+        return copy.sort((a, b) => {
+          const cmp = (a.artist || '').localeCompare(b.artist || '', 'pt-BR', { sensitivity: 'base' });
+          return cmp !== 0 ? cmp : a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' });
+        });
+      case 'most_played':
+        return copy.sort((a, b) => (playCounts[b.id] || 0) - (playCounts[a.id] || 0));
+      case 'least_played':
+        return copy.sort((a, b) => (playCounts[a.id] || 0) - (playCounts[b.id] || 0));
+      case 'duration_desc':
+        return copy.sort((a, b) => (b.duration || 0) - (a.duration || 0));
+      case 'duration_asc':
+        return copy.sort((a, b) => (a.duration || 0) - (b.duration || 0));
+      default:
+        return songs;
+    }
+  }, [selectedPlaylist, songSortMode, playCounts]);
+
+  const handleMovePlaylistOrder = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= playlists.length || toIdx >= playlists.length) {
+      return;
+    }
+    setPlaylists((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  };
 
   const isCloudLoadedRef = useRef(false);
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
@@ -1537,8 +1668,8 @@ export default function App() {
       audioAnchor.play();
 
       if (ytAdapterRef.current) {
-        ytAdapterRef.current.setVolume(isMuted ? 0 : Math.round(volume * 100));
-        await ytAdapterRef.current.play(ytId);
+        const targetVol = isMuted ? 0 : Math.round(volume * 100);
+        await ytAdapterRef.current.play(ytId, targetVol);
         return true;
       }
 
@@ -1660,9 +1791,18 @@ export default function App() {
     if (window.ytPlayer && typeof window.ytPlayer.stopVideo === 'function') {
       try { window.ytPlayer.stopVideo(); } catch {}
     }
-    attachAudioSource(audio, streamUrl);
+      attachAudioSource(audio, streamUrl);
       audio.currentTime = 0;
+      audio.muted = isMuted;
       audio.volume = isMuted ? 0 : volume;
+      isFadingOutRef.current = false;
+      audioEffectsEngine.ensureAudioContextRunning();
+      const crossfadeSecFast = typeof window !== 'undefined' ? Number(localStorage.getItem('montanha_crossfade')) || 0 : 0;
+      if (crossfadeSecFast > 0) {
+        audioEffectsEngine.fadeIn(Math.min(crossfadeSecFast, 2.5), isMuted ? 0 : volume);
+      } else {
+        audioEffectsEngine.resetMasterGain(isMuted ? 0 : volume);
+      }
       if (streamDuration) setDuration(streamDuration);
       schedulePreload(song);
       preBufferEngine.onTrackChanged(song.id, queueRef.current);
@@ -1687,8 +1827,13 @@ export default function App() {
       if (reqId !== playRequestIdRef.current) return;
       if (offlineBlob) {
         const blobUrl = URL.createObjectURL(offlineBlob);
-        audio.src = blobUrl;
+        attachAudioSource(audio, blobUrl);
+        audio.currentTime = 0;
+        audio.muted = isMuted;
         audio.volume = isMuted ? 0 : volume;
+        isFadingOutRef.current = false;
+        audioEffectsEngine.ensureAudioContextRunning();
+        audioEffectsEngine.resetMasterGain(isMuted ? 0 : volume);
         schedulePreload(song);
         await audio.play();
         return;
@@ -1699,7 +1844,7 @@ export default function App() {
 
     // 2. RESOLUÇÃO REMOTA DA URL DE ÁUDIO (JioSaavn 320kbps -> Audius -> YouTube Adapter)
     try {
-      const streamRes = await fetchAudioStream(song.youtubeId, song.name, song.artist, song.audioUrl, song.id);
+      const streamRes = await fetchAudioStream(song.youtubeId, song.name, song.artist, song.audioUrl, song.id, song.duration);
       if (reqId !== playRequestIdRef.current) return;
       if (streamRes.kind === 'audio') {
         streamUrl = streamRes.url;
@@ -1815,8 +1960,10 @@ export default function App() {
     }
     attachAudioSource(audio, streamUrl);
     audio.currentTime = 0;
+    audio.muted = isMuted;
     audio.volume = isMuted ? 0 : volume;
     isFadingOutRef.current = false;
+    audioEffectsEngine.ensureAudioContextRunning();
     const crossfadeSec = typeof window !== 'undefined' ? Number(localStorage.getItem('montanha_crossfade')) || 0 : 0;
     if (crossfadeSec > 0) {
       audioEffectsEngine.fadeIn(Math.min(crossfadeSec, 2.5), isMuted ? 0 : volume);
@@ -2817,24 +2964,37 @@ export default function App() {
     }
   };
 
-  // BUSCA CATEGORIZADA (Músicas, Álbuns, Artistas e Playlists)
+  // BUSCA CATEGORIZADA (Músicas, Álbuns, Artistas e Playlists) com proteção contra race-condition
   const handleSearch = async (
     query: string,
     cat: 'all' | 'songs' | 'albums' | 'artists' | 'playlists' = searchCategory
   ) => {
     const q = query.trim();
+    const reqId = ++searchSeqRef.current;
+
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+
     if (!q) {
       setSearchResults([]);
       setCategorizedResults({ songs: [], albums: [], artists: [], playlists: [] });
       setIsSearching(false);
       return;
     }
+
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
     setIsSearching(true);
+
     try {
-      const results = await searchCategorized(q, cat);
+      const results = await searchCategorized(q, cat, controller.signal);
+      if (reqId !== searchSeqRef.current || controller.signal.aborted) return;
+
       setCategorizedResults(results);
       setSearchResults(results.songs || []);
-      
+
       if (
         (results.songs && results.songs.length > 0) ||
         (results.albums && results.albums.length > 0) ||
@@ -2844,17 +3004,23 @@ export default function App() {
         setIsSearching(false);
         return;
       }
-    } catch {}
+    } catch {
+      if (reqId !== searchSeqRef.current || controller.signal.aborted) return;
+    }
 
-    // Fallback: Busca nas playlists locais da biblioteca do usuário
+    if (reqId !== searchSeqRef.current || controller.signal.aborted) return;
+
+    // Fallback: Busca nas playlists locais da biblioteca do usuário (normalizada sem acentos)
+    const qNorm = normalizeSearchText(q);
     const allSongs = playlists.flatMap((p) => p.songs);
     const filteredSongs = allSongs.filter(
       (s) =>
-        s.name.toLowerCase().includes(q.toLowerCase()) ||
-        s.artist.toLowerCase().includes(q.toLowerCase())
+        normalizeSearchText(s.name).includes(qNorm) ||
+        normalizeSearchText(s.artist).includes(qNorm) ||
+        normalizeSearchText(s.album || '').includes(qNorm)
     );
     const filteredPlaylists: SearchPlaylist[] = playlists
-      .filter((p) => p.name.toLowerCase().includes(q.toLowerCase()))
+      .filter((p) => normalizeSearchText(p.name).includes(qNorm))
       .map((p) => ({
         id: p.id,
         rawId: p.id,
@@ -2863,6 +3029,8 @@ export default function App() {
         cover: p.cover,
         trackCount: p.songs.length
       }));
+
+    if (reqId !== searchSeqRef.current || controller.signal.aborted) return;
 
     setSearchResults(filteredSongs);
     setCategorizedResults({
@@ -3319,17 +3487,50 @@ export default function App() {
         {activeTab === 'home' && !selectedPlaylist && (
           <div className="space-y-8 max-w-7xl mx-auto">
             
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-2xl font-black text-white">Sua Biblioteca</h2>
                 <p className="text-xs text-neutral-400 mt-0.5">
                   {currentUser ? `Sincronizada na nuvem como ${currentUser.email}` : 'Playlists salvas no dispositivo'}
                 </p>
               </div>
-              <div className="flex items-center gap-2 lg:hidden">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5 bg-[#181818] border border-white/10 rounded-full px-3 py-1.5 shadow-sm">
+                  <ArrowUpDown size={13} className="text-[#1DB954] shrink-0" />
+                  <select
+                    value={playlistSortMode}
+                    onChange={(e) => setPlaylistSortMode(e.target.value as any)}
+                    aria-label="Organizar playlists"
+                    className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer pr-1"
+                  >
+                    <option value="custom" className="bg-[#181818] text-white">Ordem: Personalizada</option>
+                    <option value="alpha_asc" className="bg-[#181818] text-white">Alfabética (A–Z)</option>
+                    <option value="alpha_desc" className="bg-[#181818] text-white">Alfabética (Z–A)</option>
+                    <option value="most_played" className="bg-[#181818] text-white">Mais tocadas</option>
+                    <option value="least_played" className="bg-[#181818] text-white">Menos tocadas</option>
+                    <option value="most_tracks" className="bg-[#181818] text-white">Mais faixas</option>
+                    <option value="recent" className="bg-[#181818] text-white">Mais recentes</option>
+                  </select>
+                </div>
+
+                {playlistSortMode === 'custom' && playlists.length > 1 && (
+                  <button
+                    onClick={() => setIsOrganizingPlaylists((v) => !v)}
+                    className={`text-xs font-bold flex items-center gap-1.5 px-3 py-1.5 rounded-full border transition active:scale-95 ${
+                      isOrganizingPlaylists
+                        ? 'bg-[#1DB954] text-black border-[#1DB954]'
+                        : 'bg-white/5 text-neutral-300 hover:text-white border-white/10 hover:bg-white/10'
+                    }`}
+                    title="Reordenar playlists manualmente (arraste ou use as setas)"
+                  >
+                    <GripVertical size={13} />
+                    <span>{isOrganizingPlaylists ? 'Concluir' : 'Reordenar'}</span>
+                  </button>
+                )}
+
                 <button
                   onClick={() => setIsImportModalOpen(true)}
-                  className="text-xs font-bold text-[#1DB954] hover:underline flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-full border border-white/10"
+                  className="lg:hidden text-xs font-bold text-[#1DB954] hover:underline flex items-center gap-1.5 bg-white/5 px-3 py-1.5 rounded-full border border-white/10"
                 >
                   <Link2 size={14} />
                   <span>Importar Link</span>
@@ -3350,11 +3551,42 @@ export default function App() {
                 <h3 className="text-sm sm:text-base font-black text-white group-hover:text-[#1DB954] transition">Criar Playlist</h3>
                 <p className="text-[11px] text-neutral-400 mt-1 font-medium">Monte sua própria lista</p>
               </div>
-              {playlists.map((pl) => (
+              {displayedPlaylists.map((pl, plIdx) => {
+                const isCustomDraggable = playlistSortMode === 'custom';
+                const totalPlays = getPlaylistPlayCount(pl);
+                return (
                 <div
                   key={pl.id}
-                  onClick={() => handleSelectPlaylist(pl)}
-                  className="group flex flex-col p-3 rounded-2xl bg-[#181818] hover:bg-[#282828] transition duration-200 cursor-pointer border border-white/5 relative"
+                  draggable={isCustomDraggable}
+                  onDragStart={() => {
+                    if (!isCustomDraggable) return;
+                    setDraggingPlaylistIdx(plIdx);
+                  }}
+                  onDragOver={(e) => {
+                    if (!isCustomDraggable || draggingPlaylistIdx === null) return;
+                    e.preventDefault();
+                    if (dragOverPlaylistIdx !== plIdx) setDragOverPlaylistIdx(plIdx);
+                  }}
+                  onDrop={(e) => {
+                    if (!isCustomDraggable || draggingPlaylistIdx === null) return;
+                    e.preventDefault();
+                    handleMovePlaylistOrder(draggingPlaylistIdx, plIdx);
+                    setDraggingPlaylistIdx(null);
+                    setDragOverPlaylistIdx(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggingPlaylistIdx(null);
+                    setDragOverPlaylistIdx(null);
+                  }}
+                  onClick={() => {
+                    if (isOrganizingPlaylists) return;
+                    handleSelectPlaylist(pl);
+                  }}
+                  className={`group flex flex-col p-3 rounded-2xl bg-[#181818] hover:bg-[#282828] transition duration-200 cursor-pointer border relative ${
+                    dragOverPlaylistIdx === plIdx && draggingPlaylistIdx !== plIdx
+                      ? 'border-[#1DB954] ring-2 ring-[#1DB954]/40 scale-[1.02]'
+                      : 'border-white/5'
+                  } ${draggingPlaylistIdx === plIdx ? 'opacity-50' : ''}`}
                 >
                   <div className="relative aspect-square w-full rounded-xl overflow-hidden mb-3 shadow-md">
                     <img
@@ -3378,6 +3610,37 @@ export default function App() {
                         <Check size={11} strokeWidth={3} />
                       </span>
                     )}
+                    {(playlistSortMode === 'most_played' || playlistSortMode === 'least_played') && (
+                      <span className="absolute bottom-2.5 left-2 bg-black/75 backdrop-blur-md text-white text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/10">
+                        {totalPlays} {totalPlays === 1 ? 'play' : 'plays'}
+                      </span>
+                    )}
+                    {isOrganizingPlaylists && isCustomDraggable ? (
+                      <div
+                        className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1 bg-black/80 backdrop-blur-md rounded-xl p-1.5 border border-white/15 z-20"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          onClick={() => handleMovePlaylistOrder(plIdx, plIdx - 1)}
+                          disabled={plIdx === 0}
+                          className="p-1.5 rounded-lg bg-white/10 hover:bg-[#1DB954] hover:text-black text-white disabled:opacity-30 disabled:pointer-events-none transition"
+                          title="Mover para trás"
+                        >
+                          <ChevronLeft size={15} />
+                        </button>
+                        <span className="text-[10px] font-bold text-neutral-300 flex items-center gap-1">
+                          <GripVertical size={12} /> #{plIdx + 1}
+                        </span>
+                        <button
+                          onClick={() => handleMovePlaylistOrder(plIdx, plIdx + 1)}
+                          disabled={plIdx === displayedPlaylists.length - 1}
+                          className="p-1.5 rounded-lg bg-white/10 hover:bg-[#1DB954] hover:text-black text-white disabled:opacity-30 disabled:pointer-events-none transition"
+                          title="Mover para frente"
+                        >
+                          <ChevronRight size={15} />
+                        </button>
+                      </div>
+                    ) : (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -3399,6 +3662,7 @@ export default function App() {
                         <Play size={18} fill="currentColor" className="ml-0.5" />
                       )}
                     </button>
+                    )}
                   </div>
                   <div className="flex items-start justify-between gap-1">
                     <div className="min-w-0 flex-1">
@@ -3417,7 +3681,8 @@ export default function App() {
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Seção Sugestões de Músicas Baseadas nas Playlists (Aleatórias e Diversificadas) */}
@@ -3584,8 +3849,27 @@ export default function App() {
                     type="text"
                     value={searchQuery}
                     onChange={(e) => {
-                      setSearchQuery(e.target.value);
-                      handleSearch(e.target.value);
+                      const val = e.target.value;
+                      setSearchQuery(val);
+                      if (searchDebounceRef.current) {
+                        clearTimeout(searchDebounceRef.current);
+                      }
+                      if (!val.trim()) {
+                        handleSearch('');
+                        return;
+                      }
+                      setIsSearching(true);
+                      searchDebounceRef.current = setTimeout(() => {
+                        handleSearch(val, searchCategory);
+                      }, 280);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        if (searchDebounceRef.current) {
+                          clearTimeout(searchDebounceRef.current);
+                        }
+                        handleSearch(searchQuery, searchCategory);
+                      }
                     }}
                     placeholder="O que você quer ouvir? (músicas, álbuns, artistas...)"
                     className="h-12 w-full rounded-2xl bg-[#1e1e1e] border border-white/10 pl-11 pr-10 text-sm text-white placeholder-neutral-400 outline-none focus:border-[#1DB954] transition shadow-lg"
@@ -3595,6 +3879,9 @@ export default function App() {
                   ) : searchQuery ? (
                     <button
                       onClick={() => {
+                        if (searchDebounceRef.current) {
+                          clearTimeout(searchDebounceRef.current);
+                        }
                         setSearchQuery('');
                         handleSearch('');
                       }}
@@ -4041,15 +4328,15 @@ export default function App() {
                   Criada por <span className="text-white font-semibold">{selectedPlaylist.creator}</span> • {selectedPlaylist.songs.length} faixas
                 </p>
                 
-                {/* BOTÕES: TOCAR, SHUFFLE, REPEAT E BAIXAR PLAYLIST COMPLETA */}
-                <div className="pt-3 flex items-center justify-center sm:justify-start gap-3">
+                {/* BOTÕES: TOCAR, SHUFFLE, REPEAT, BAIXAR E ORDENAR FAIXAS */}
+                <div className="pt-3 flex flex-wrap items-center justify-center sm:justify-start gap-3">
                   <button
                     onClick={() => {
-                      if (selectedPlaylist.songs.length > 0) {
-                        if (isPlaying && selectedPlaylist.songs.some(s => s.id === currentSong.id)) {
+                      if (displayedPlaylistSongs.length > 0) {
+                        if (isPlaying && displayedPlaylistSongs.some(s => s.id === currentSong.id)) {
                           togglePlay();
                         } else {
-                          playSong(selectedPlaylist.songs[0], selectedPlaylist.songs);
+                          playSong(displayedPlaylistSongs[0], displayedPlaylistSongs);
                         }
                       }
                     }}
@@ -4127,6 +4414,32 @@ export default function App() {
                     <Download size={16} />
                     <span>Baixar</span>
                   </button>
+
+                  <div className="flex h-10 items-center gap-1.5 bg-[#181818]/90 border border-white/10 rounded-full px-3 shadow-lg">
+                    <ArrowUpDown size={13} className="text-[#1DB954] shrink-0" />
+                    <select
+                      value={songSortMode}
+                      onChange={(e) => {
+                        const nextMode = e.target.value as any;
+                        if (!selectedPlaylist) return;
+                        setSongSortModes((prev) => ({
+                          ...prev,
+                          [selectedPlaylist.id]: nextMode
+                        }));
+                      }}
+                      aria-label="Organizar músicas da playlist"
+                      className="bg-transparent text-xs font-bold text-white outline-none cursor-pointer pr-1"
+                    >
+                      <option value="custom" className="bg-[#181818] text-white">Ordem: Personalizada</option>
+                      <option value="alpha_asc" className="bg-[#181818] text-white">Alfabética (A–Z)</option>
+                      <option value="alpha_desc" className="bg-[#181818] text-white">Alfabética (Z–A)</option>
+                      <option value="artist_asc" className="bg-[#181818] text-white">Artista (A–Z)</option>
+                      <option value="most_played" className="bg-[#181818] text-white">Mais tocadas</option>
+                      <option value="least_played" className="bg-[#181818] text-white">Menos tocadas</option>
+                      <option value="duration_desc" className="bg-[#181818] text-white">Maior duração</option>
+                      <option value="duration_asc" className="bg-[#181818] text-white">Menor duração</option>
+                    </select>
+                  </div>
                 </div>
               </div>
             </div>
@@ -4183,12 +4496,14 @@ export default function App() {
 
             {/* LISTA DE MÚSICAS DA PLAYLIST */}
             <div className="space-y-1">
-              {selectedPlaylist.songs.length > 0 ? (
-                selectedPlaylist.songs.map((song, idx) => {
+              {displayedPlaylistSongs.length > 0 ? (
+                displayedPlaylistSongs.map((song, idx) => {
                   const isUnavailable = unavailableSongIds.includes(song.id);
                   const isSelectedForDeletion = selectedSongsForDeletion.includes(song.id);
-                  const isDragging = draggingSongIdx === idx;
-                  const isDragOver = dragOverSongIdx === idx && draggingSongIdx !== idx;
+                  const isCustomSongOrder = songSortMode === 'custom';
+                  const isDragging = isCustomSongOrder && draggingSongIdx === idx;
+                  const isDragOver = isCustomSongOrder && dragOverSongIdx === idx && draggingSongIdx !== idx;
+                  const songPlays = playCounts[song.id] || 0;
                   const isPlayingThisSong = Boolean(
                     currentSong && (
                       currentSong.id === song.id ||
@@ -4202,10 +4517,19 @@ export default function App() {
                     <div
                       key={`${song.id}-${idx}`}
                       data-song-index={idx}
-                      draggable={true}
-                      onDragStart={(e) => handleDragStartDesktop(idx, e)}
-                      onDragOver={(e) => handleDragOverDesktop(idx, e)}
-                      onDrop={(e) => handleDropDesktop(idx, e)}
+                      draggable={isCustomSongOrder}
+                      onDragStart={(e) => {
+                        if (!isCustomSongOrder) return;
+                        handleDragStartDesktop(idx, e);
+                      }}
+                      onDragOver={(e) => {
+                        if (!isCustomSongOrder) return;
+                        handleDragOverDesktop(idx, e);
+                      }}
+                      onDrop={(e) => {
+                        if (!isCustomSongOrder) return;
+                        handleDropDesktop(idx, e);
+                      }}
                       onDragEnd={handleDragEndDesktop}
                       onClick={() => {
                         if (isPlaylistEditingMode) {
@@ -4216,7 +4540,7 @@ export default function App() {
                           handleQuickHealSong(song, selectedPlaylist.id, true);
                           return;
                         }
-                        playSong(song, selectedPlaylist.songs);
+                        playSong(song, displayedPlaylistSongs);
                       }}
                       className={`flex items-center justify-between p-2.5 sm:p-3 rounded-xl transition-all duration-150 group select-none outline-none focus:outline-none ${
                         isDragging ? 'opacity-40 scale-[0.98] bg-white/10' : ''
@@ -4235,11 +4559,28 @@ export default function App() {
                       <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
                         {/* HANDLE DE ARRASTE / REORDENAÇÃO (Touch & Mouse) */}
                         <div
-                          className="touch-none cursor-grab active:cursor-grabbing p-1 text-neutral-500 hover:text-white transition flex-shrink-0"
-                          title="Arrastar para reordenar"
-                          onTouchStart={(e) => handleTouchStartSong(idx, e)}
-                          onTouchMove={handleTouchMoveSong}
-                          onTouchEnd={handleTouchEndSong}
+                          className={`touch-none p-1 transition flex-shrink-0 ${
+                            isCustomSongOrder
+                              ? 'cursor-grab active:cursor-grabbing text-neutral-500 hover:text-white'
+                              : 'cursor-not-allowed text-neutral-700 opacity-40'
+                          }`}
+                          title={
+                            isCustomSongOrder
+                              ? 'Arrastar para reordenar'
+                              : 'Mude para Ordem: Personalizada para reordenar'
+                          }
+                          onTouchStart={(e) => {
+                            if (!isCustomSongOrder) return;
+                            handleTouchStartSong(idx, e);
+                          }}
+                          onTouchMove={(e) => {
+                            if (!isCustomSongOrder) return;
+                            handleTouchMoveSong(e);
+                          }}
+                          onTouchEnd={() => {
+                            if (!isCustomSongOrder) return;
+                            handleTouchEndSong();
+                          }}
                           onClick={(e) => e.stopPropagation()}
                         >
                           <GripVertical size={16} />
@@ -4370,6 +4711,12 @@ export default function App() {
                               <Download size={16} />
                             </button>
                           </>
+                        )}
+
+                        {(songSortMode === 'most_played' || songSortMode === 'least_played') && (
+                          <span className="text-[10px] font-bold text-neutral-300 bg-white/10 px-2 py-0.5 rounded-full whitespace-nowrap">
+                            {songPlays} {songPlays === 1 ? 'play' : 'plays'}
+                          </span>
                         )}
 
                         <span className="text-xs text-neutral-500 font-mono w-10 text-right pr-1">

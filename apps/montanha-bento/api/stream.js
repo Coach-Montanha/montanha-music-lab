@@ -20,12 +20,36 @@ const norm = (s = '') =>
     .replace(/\s+/g, ' ')
     .trim();
 
-function sameSong(title, artist, cand) {
+function isFakeCover(title, query) {
+  if (!title) return false;
+  const lower = title.toLowerCase();
+  const qLower = (query || '').toLowerCase();
+  const badMarkers = [
+    'karaoke', 'tribute', 'originally performed by', 'in the style of',
+    'instrumental version', 'cover version', '8-bit', '16-bit', 'chiptune', 'midi version',
+    'slowed', 'sped up', 'nightcore', '8d audio', 'reverb', 'remix', 'parody',
+    'lofi', 'lo-fi', 'cover', 'live at', 'ao vivo', 'acoustic'
+  ];
+  return badMarkers.some(m => lower.includes(m) && !qLower.includes(m));
+}
+
+function isDurationCompatible(candidateDuration, expectedDuration) {
+  const exp = Number(expectedDuration) || 0;
+  const cand = Number(candidateDuration) || 0;
+  if (exp <= 45 || cand <= 0) return true;
+  const ratio = Math.abs(cand - exp) / exp;
+  return ratio <= 0.45;
+}
+
+function sameSong(title, artist, cand, expectedDuration = 0) {
   const t = norm(title);
   const a = norm(artist);
   const ct = norm(cand.title);
   const ca = norm(cand.user?.name);
-  return Boolean(t && ct.includes(t) && ca && (ca.includes(a) || a.includes(ca)));
+  if (!t || !ct.includes(t) || !ca || !(ca.includes(a) || a.includes(ca))) return false;
+  if (isFakeCover(cand.title, title)) return false;
+  if (!isDurationCompatible(cand.duration, expectedDuration)) return false;
+  return true;
 }
 
 function sanitizeTitle(str) {
@@ -86,17 +110,6 @@ function isArtistMatch(saavnArtist, candidates) {
   return false;
 }
 
-function isFakeCover(title, query) {
-  if (!title) return false;
-  const lower = title.toLowerCase();
-  const qLower = (query || '').toLowerCase();
-  const badMarkers = [
-    'karaoke', 'tribute', 'originally performed by', 'in the style of',
-    'instrumental version', 'cover version', '8-bit', '16-bit', 'chiptune', 'midi version'
-  ];
-  return badMarkers.some(m => lower.includes(m) && !qLower.includes(m));
-}
-
 // Descriptografia nativa de stream JioSaavn (3DES-ECB com chave '38346591' repetida 3x)
 async function decryptSaavnMediaUrl(encryptedMediaUrl) {
   if (!encryptedMediaUrl) return '';
@@ -119,7 +132,7 @@ async function decryptSaavnMediaUrl(encryptedMediaUrl) {
 }
 
 // ---------- Resolvedor 1: JioSaavn 320kbps MP4 Akamai (Zero CORS, Estúdio) ----------
-async function resolveJioSaavn(title, artist, quality = 'high') {
+async function resolveJioSaavn(title, artist, quality = 'high', expectedDuration = 0) {
   const cleanT = sanitizeTitle(title);
   const candidates = extractArtistCandidates(artist);
   const bitrateSuffix = quality === 'economy' ? '_96' : quality === 'standard' ? '_160' : '_320';
@@ -133,27 +146,29 @@ async function resolveJioSaavn(title, artist, quality = 'high') {
 
   for (const q of queries.slice(0, 3)) {
     try {
-      const jioUrl = `https://www.jiosaavn.com/api.php?_format=json&_marker=0&api_version=4&ctx=web6dot0&__call=search.getResults&q=${encodeURIComponent(q)}&p=0&n=5`;
+      const jioUrl = `https://www.jiosaavn.com/api.php?_format=json&_marker=0&api_version=4&ctx=web6dot0&__call=search.getResults&q=${encodeURIComponent(q)}&p=0&n=6`;
       const resp = await fetch(jioUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
-        signal: AbortSignal.timeout(3000)
+        signal: AbortSignal.timeout(4500)
       });
       if (resp.ok) {
         const data = await resp.json();
         const results = data.results || [];
         for (const item of results) {
           if (!isTitleMatch(item.title, cleanT)) continue;
-          if (isFakeCover(item.title, cleanT)) continue;
+          if (isFakeCover(item.title, title)) continue;
 
           const itemArtist = item.more_info?.artistMap?.primary_artists?.[0]?.name || item.more_info?.music || item.subtitle || '';
           if (candidates.length > 0 && !isArtistMatch(itemArtist, candidates)) continue;
+
+          const duration = Number(item.more_info?.duration) || 210;
+          if (!isDurationCompatible(duration, expectedDuration)) continue;
 
           const enc = item.more_info?.encrypted_media_url;
           if (enc) {
             const raw = await decryptSaavnMediaUrl(enc);
             if (raw && raw.includes('saavncdn.com')) {
               const streamUrl = raw.replace(/_\d+\.mp4$/, `${bitrateSuffix}.mp4`);
-              const duration = Number(item.more_info?.duration) || 210;
               return {
                 kind: 'audio',
                 url: streamUrl,
@@ -170,7 +185,7 @@ async function resolveJioSaavn(title, artist, quality = 'high') {
 }
 
 // ---------- Resolvedor 2: Audius (API aberta, MP3 completo) ----------
-async function resolveAudius(title, artist) {
+async function resolveAudius(title, artist, expectedDuration = 0) {
   try {
     const headers = process.env.AUDIUS_API_KEY
       ? { Authorization: `Bearer ${process.env.AUDIUS_API_KEY}` }
@@ -179,17 +194,17 @@ async function resolveAudius(title, artist) {
 
     const search = await fetch(`${AUDIUS_BASE}/tracks/search?query=${q}&app_name=${APP_NAME}`, {
       headers,
-      signal: AbortSignal.timeout(3000)
+      signal: AbortSignal.timeout(4500)
     });
     if (!search.ok) return null;
     const { data = [] } = await search.json();
 
-    const hit = data.find((t) => t.is_streamable !== false && sameSong(title, artist, t));
+    const hit = data.find((t) => t.is_streamable !== false && sameSong(title, artist, t, expectedDuration));
     if (!hit) return null;
 
     const stream = await fetch(
       `${AUDIUS_BASE}/tracks/${hit.id}/stream?no_redirect=true&app_name=${APP_NAME}`,
-      { headers, signal: AbortSignal.timeout(3000) }
+      { headers, signal: AbortSignal.timeout(4500) }
     );
     if (!stream.ok) return null;
     const { data: url } = await stream.json();
@@ -266,14 +281,15 @@ export default async function handler(req, res) {
   const artist = (req.query?.artist || req.query?.a || '').trim();
   const youtubeId = (req.query?.youtubeId || req.query?.id || '').replace(/^yt-/, '').split('&')[0].trim();
   const quality = (req.query?.quality || 'high').trim();
+  const expectedDuration = Number(req.query?.duration) || 0;
 
   if (!title && !youtubeId) {
     return res.status(400).json({ kind: 'unavailable', error: 'title ou youtubeId são obrigatórios' });
   }
 
   const resolvers = [
-    () => resolveJioSaavn(title, artist, quality),
-    () => resolveAudius(title, artist),
+    () => resolveJioSaavn(title, artist, quality, expectedDuration),
+    () => resolveAudius(title, artist, expectedDuration),
     () => resolveYouTube(title, artist, youtubeId),
   ];
 
