@@ -28,7 +28,9 @@ function isFakeCover(title, query) {
     'karaoke', 'tribute', 'originally performed by', 'in the style of',
     'instrumental version', 'cover version', '8-bit', '16-bit', 'chiptune', 'midi version',
     'slowed', 'sped up', 'nightcore', '8d audio', 'reverb', 'remix', 'parody',
-    'lofi', 'lo-fi', 'cover', 'live at', 'ao vivo', 'acoustic'
+    'lofi', 'lo-fi', 'cover', 'live at', 'ao vivo', 'acoustic',
+    'mashup', 'type beat', 'reaction', 'bass boosted', 'chopped', 'screwed',
+    'guitar cover', 'piano cover', 'drum cover', 'live session'
   ];
   return badMarkers.some(m => lower.includes(m) && !qLower.includes(m));
 }
@@ -214,8 +216,75 @@ async function resolveAudius(title, artist, expectedDuration = 0) {
   }
 }
 
+function parseDurationText(text = '') {
+  const parts = String(text).trim().split(':').map(Number);
+  if (parts.some(Number.isNaN) || parts.length === 0 || parts.length > 3) return 0;
+  return parts.reduce((acc, val) => acc * 60 + val, 0);
+}
+
+function extractYouTubeRenderers(html) {
+  const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
+  if (!match || !match[1]) return [];
+  try {
+    const data = JSON.parse(match[1]);
+    const sections =
+      data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    const results = [];
+    for (const sec of sections) {
+      for (const item of sec?.itemSectionRenderer?.contents || []) {
+        const vr = item?.videoRenderer;
+        if (!vr?.videoId || !/^[a-zA-Z0-9_-]{11}$/.test(vr.videoId)) continue;
+        const vTitle = vr.title?.runs?.map((r) => r.text).join('') || '';
+        const vChannel = vr.ownerText?.runs?.map((r) => r.text).join('') || '';
+        const vDuration = parseDurationText(vr.lengthText?.simpleText || '');
+        if (!vTitle || vDuration <= 0) continue; // ignora Shorts/Lives sem duração
+        results.push({ videoId: vr.videoId, title: vTitle, channel: vChannel, duration: vDuration });
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+function scoreYouTubeCandidate(item, title, artist, expectedDuration = 0) {
+  const vTitleNorm = norm(item.title);
+  const vChannelNorm = norm(item.channel);
+  const cleanT = norm(sanitizeTitle(title));
+  const artistCands = extractArtistCandidates(artist).map((a) => norm(a)).filter(Boolean);
+
+  // Deve conter o título da música ou ter match forte nas palavras principais
+  if (cleanT && !vTitleNorm.includes(cleanT) && !isTitleMatch(item.title, sanitizeTitle(title))) {
+    return -1000;
+  }
+  if (isFakeCover(item.title, title)) return -1000;
+  if (!isDurationCompatible(item.duration, expectedDuration)) return -1000;
+
+  let score = 0;
+  if (vTitleNorm === cleanT) score += 50;
+  else if (vTitleNorm.includes(cleanT)) score += 30;
+
+  // Canal oficial / Topic ("Eminem - Topic" ou canal com nome do artista)
+  const isTopic = item.channel.includes('- Topic') || vChannelNorm.endsWith('topic');
+  if (isTopic) score += 60;
+  if (artistCands.some((a) => a && (vChannelNorm.includes(a) || vTitleNorm.includes(a)))) score += 35;
+
+  // Preferir áudio oficial / Topic em vez de videoclipe VEVO (que tem intro/skit e bloqueia embed)
+  const lowerTitle = item.title.toLowerCase();
+  if (lowerTitle.includes('official audio') || lowerTitle.includes('audio')) score += 25;
+  if (lowerTitle.includes('official music video') || lowerTitle.includes('official video')) score -= 15;
+  if (lowerTitle.includes('lyric')) score += 10;
+
+  // Bônus por proximidade de duração
+  if (expectedDuration > 45 && item.duration > 0) {
+    const diff = Math.abs(item.duration - expectedDuration);
+    score += Math.max(0, 30 - diff);
+  }
+  return score;
+}
+
 // ---------- Resolvedor 3: YouTube (ID do vídeo + fallbacks para YouTubeAdapter oficial) ----------
-async function resolveYouTube(title, artist, knownId) {
+async function resolveYouTube(title, artist, knownId, expectedDuration = 0) {
   const candidates = [];
   if (knownId && /^[a-zA-Z0-9_-]{11}$/.test(knownId)) {
     candidates.push(knownId);
@@ -242,21 +311,24 @@ async function resolveYouTube(title, artist, knownId) {
         const { items = [] } = await r.json();
         for (const it of items) {
           const vid = it?.id?.videoId;
-          if (vid && !candidates.includes(vid)) candidates.push(vid);
+          const vTitle = it?.snippet?.title || '';
+          if (vid && !isFakeCover(vTitle, title) && !candidates.includes(vid)) {
+            candidates.push(vid);
+          }
         }
       }
     } catch {}
   }
 
-  // Fallback resiliente sem API key: busca pública priorizando faixas de áudio (Topic/Audio são embedáveis)
+  // Fallback resiliente sem API key: parseia videoRenderer de ytInitialData e ranqueia por título/canal/duração
   if (candidates.length < 3) {
-    const queries = [`${artist} ${title} audio`, `${artist} ${title} official`];
+    const scoredMap = new Map();
+    const queries = [`${artist} ${title} audio`, `${artist} ${title}`];
     for (const qText of queries) {
-      if (candidates.length >= 5) break;
       try {
         const ytSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(qText)}`;
         const ytResp = await fetch(ytSearchUrl, {
-          signal: AbortSignal.timeout(4000),
+          signal: AbortSignal.timeout(4500),
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
             'Accept-Language': 'en-US,en;q=0.9'
@@ -265,16 +337,29 @@ async function resolveYouTube(title, artist, knownId) {
 
         if (ytResp.ok) {
           const html = await ytResp.text();
-          const regex = /"videoId":"([a-zA-Z0-9_-]{11})"/g;
-          let match;
-          while ((match = regex.exec(html)) !== null && candidates.length < 6) {
-            const vid = match[1];
-            if (vid && !candidates.includes(vid)) {
-              candidates.push(vid);
+          const renderers = extractYouTubeRenderers(html);
+          for (const item of renderers) {
+            const score = scoreYouTubeCandidate(item, title, artist, expectedDuration);
+            if (score > -500) {
+              const prev = scoredMap.get(item.videoId);
+              if (prev === undefined || score > prev) {
+                scoredMap.set(item.videoId, score);
+              }
             }
           }
         }
       } catch {}
+      if (scoredMap.size >= 4) break;
+    }
+
+    const sortedIds = [...scoredMap.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([vid]) => vid);
+
+    for (const vid of sortedIds) {
+      if (!candidates.includes(vid) && candidates.length < 6) {
+        candidates.push(vid);
+      }
     }
   }
 
@@ -311,7 +396,7 @@ export default async function handler(req, res) {
   const resolvers = [
     () => resolveJioSaavn(title, artist, quality, expectedDuration),
     () => resolveAudius(title, artist, expectedDuration),
-    () => resolveYouTube(title, artist, youtubeId),
+    () => resolveYouTube(title, artist, youtubeId, expectedDuration),
   ];
 
   for (const resolve of resolvers) {
