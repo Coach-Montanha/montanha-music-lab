@@ -286,7 +286,9 @@ function scoreYouTubeCandidate(item, title, artist, expectedDuration = 0) {
 // ---------- Resolvedor 3: YouTube (ID do vídeo + fallbacks para YouTubeAdapter oficial) ----------
 async function resolveYouTube(title, artist, knownId, expectedDuration = 0) {
   const candidates = [];
-  if (knownId && /^[a-zA-Z0-9_-]{11}$/.test(knownId)) {
+  const hasMetadataQuery = Boolean(title && title.trim().length > 0);
+  // Só usa knownId como primário se não houver título para ranquear; caso contrário fica como último fallback
+  if (!hasMetadataQuery && knownId && /^[a-zA-Z0-9_-]{11}$/.test(knownId)) {
     candidates.push(knownId);
   }
 
@@ -361,6 +363,10 @@ async function resolveYouTube(title, artist, knownId, expectedDuration = 0) {
         candidates.push(vid);
       }
     }
+  }
+
+  if (hasMetadataQuery && knownId && /^[a-zA-Z0-9_-]{11}$/.test(knownId) && !candidates.includes(knownId) && candidates.length < 6) {
+    candidates.push(knownId);
   }
 
   if (candidates.length > 0) {
