@@ -410,20 +410,30 @@ android {
     }
 
     signingConfigs {
+        // Assinatura de release SOMENTE a partir de segredos fora do repo:
+        // local.properties (gerado pelo CI a partir de secrets.KEYSTORE*) ou
+        // variáveis de ambiente. Nunca commitar keystore ou senha no código:
+        // o keystore anterior (montanha-release.jks) vazou no repo público e
+        // foi removido — gere um keystore NOVO fora do repositório.
         create("release") {
             val storeFilePath = secretProps.getProperty("release.signing.storeFile")
-            val defaultKeystore = project.file("montanha-release.jks")
-            if (!storeFilePath.isNullOrEmpty() && file(storeFilePath).let { it.exists() && it.length() > 0 }) {
+                ?: System.getenv("MONTANHA_KEYSTORE_FILE")
+            val storePasswordValue = secretProps.getProperty("release.signing.storePassword")
+                ?: System.getenv("MONTANHA_KEYSTORE_PASSWORD")
+            val keyAliasValue = secretProps.getProperty("release.signing.keyAlias")
+                ?: System.getenv("MONTANHA_KEYSTORE_KEY_ALIAS")
+            val keyPasswordValue = secretProps.getProperty("release.signing.keyPassword")
+                ?: System.getenv("MONTANHA_KEYSTORE_KEY_PASSWORD")
+            if (!storeFilePath.isNullOrEmpty() && file(storeFilePath).let { it.exists() && it.length() > 0 }
+                && !storePasswordValue.isNullOrEmpty() && !keyPasswordValue.isNullOrEmpty()
+            ) {
                 storeFile = file(storeFilePath)
-                storePassword = secretProps.getProperty("release.signing.storePassword")
-                keyAlias = secretProps.getProperty("release.signing.keyAlias")
-                keyPassword = secretProps.getProperty("release.signing.keyPassword")
-            } else if (defaultKeystore.exists() && defaultKeystore.length() > 0) {
-                storeFile = defaultKeystore
-                storePassword = "montanha123"
-                keyAlias = "montanha"
-                keyPassword = "montanha123"
+                storePassword = storePasswordValue
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
             }
+            // Sem segredos configurados, storeFile fica nulo e o build de
+            // release usa a assinatura de debug (ver buildTypes abaixo).
         }
     }
 
