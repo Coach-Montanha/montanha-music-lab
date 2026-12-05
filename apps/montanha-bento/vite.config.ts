@@ -7,9 +7,10 @@ const ytdlClient = new Ytdl();
 const ytCache = new Map();
 
 const SUPABASE_URL = 'https://muryznvaxzszcffrbxpv.supabase.co';
-const SUPABASE_SERVICE_ROLE_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im11cnl6bnZheHpzemNmZnJieHB2Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NDQ0MTE2OSwiZXhwIjoyMTAwMDE3MTY5fQ.SpYzAP5ej1jUKyIPGSowyZrG_eeox50HmKnP1r81a24';
-const USER_ID = '3f954063-c246-4989-8f48-dc84a12f5be3';
+// A service_role NUNCA vai em claro no código: vem SOMENTE da variável de
+// ambiente SUPABASE_SERVICE_ROLE_KEY (.env local em dev, Vercel em produção).
+// Sem ela, o middleware de /api/sync responde 503.
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
 export default defineConfig({
   plugins: [
@@ -17,17 +18,57 @@ export default defineConfig({
     {
       name: 'api-serverless-dev-middleware',
       configureServer(server) {
-        // 1. /api/sync middleware
+        // 1. /api/sync middleware (dev) — espelha a rota serverless de /api/sync:
+        // exige o JWT do Supabase Auth e usa o `sub` do token como userId.
+        // A service_role vem SOMENTE de SUPABASE_SERVICE_ROLE_KEY no ambiente
+        // (ex.: apps/montanha-bento/.env, ignorado pelo git). Sem ela, 503.
         server.middlewares.use(async (req, res, next) => {
           if (!req.url?.startsWith('/api/sync')) return next();
           res.setHeader('Content-Type', 'application/json');
           res.setHeader('Access-Control-Allow-Origin', '*');
 
-          if (req.method === 'GET') {
+          if (!SUPABASE_SERVICE_ROLE_KEY) {
+            res.statusCode = 503;
+            res.end(JSON.stringify({ error: 'Sincronização indisponível em dev: defina SUPABASE_SERVICE_ROLE_KEY no .env local.' }));
+            return;
+          }
+
+          // Valida o JWT do usuário na Auth API do Supabase e usa o `sub` dele.
+          const authHeader = (req.headers?.authorization || '') as string;
+          const tokenMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+          let userId: string | null = null;
+          if (tokenMatch?.[1]) {
             try {
-              // Busca do Storage (sem poluir o Auth JWT)
+              const authResp = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+                headers: {
+                  apikey: SUPABASE_SERVICE_ROLE_KEY,
+                  Authorization: `Bearer ${tokenMatch[1].trim()}`,
+                },
+                signal: AbortSignal.timeout(5000),
+              });
+              if (authResp.ok) {
+                const user = await authResp.json();
+                userId = typeof user?.id === 'string' && user.id ? user.id : null;
+              }
+            } catch {}
+          }
+          if (!userId) {
+            res.statusCode = 401;
+            res.end(JSON.stringify({ error: 'É necessário estar autenticado para sincronizar playlists.' }));
+            return;
+          }
+
+          if (req.method === 'GET') {
+            const urlObj = new URL(req.url, 'http://localhost');
+            const requestedUserId = urlObj.searchParams.get('userId');
+            if (requestedUserId && requestedUserId !== userId) {
+              res.statusCode = 403;
+              res.end(JSON.stringify({ error: 'Você só pode sincronizar a sua própria biblioteca.' }));
+              return;
+            }
+            try {
               const storageResp = await fetch(
-                `${SUPABASE_URL}/storage/v1/object/public/music-playlists/${USER_ID}.json?t=${Date.now()}`,
+                `${SUPABASE_URL}/storage/v1/object/music-playlists/${userId}.json?t=${Date.now()}`,
                 { headers: { apikey: SUPABASE_SERVICE_ROLE_KEY } }
               );
               if (storageResp.ok) {
@@ -54,11 +95,16 @@ export default defineConfig({
             req.on('end', async () => {
               try {
                 const parsed = JSON.parse(body || '{}');
+                if (parsed.userId && parsed.userId !== userId) {
+                  res.statusCode = 403;
+                  res.end(JSON.stringify({ error: 'Você só pode sincronizar a sua própria biblioteca.' }));
+                  return;
+                }
                 const playlists = parsed.playlists || [];
                 const syncedAt = new Date().toISOString();
 
                 // Salva exclusivamente no Supabase Storage - NUNCA em user_metadata do Auth
-                const storageUpload = await fetch(`${SUPABASE_URL}/storage/v1/object/music-playlists/${USER_ID}.json`, {
+                const storageUpload = await fetch(`${SUPABASE_URL}/storage/v1/object/music-playlists/${userId}.json`, {
                   method: 'POST',
                   headers: {
                     apikey: SUPABASE_SERVICE_ROLE_KEY,
@@ -68,6 +114,12 @@ export default defineConfig({
                   },
                   body: JSON.stringify({ playlists, synced_at: syncedAt })
                 });
+
+                if (!storageUpload.ok) {
+                  res.statusCode = 502;
+                  res.end(JSON.stringify({ error: 'Não foi possível salvar as playlists na nuvem.' }));
+                  return;
+                }
 
                 res.statusCode = 200;
                 res.end(JSON.stringify({ success: true, count: playlists.length, synced_at: syncedAt }));

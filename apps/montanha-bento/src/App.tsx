@@ -66,9 +66,7 @@ import {
   fetchCloudLibrary,
   smartMergePlaylists,
   broadcastLibraryChange,
-  subscribeToLibraryChanges,
-  getCanonicalUserId,
-  isAlbertoUser
+  subscribeToLibraryChanges
 } from './lib/supabase';
 import { extractPlaylistFromUrl } from './lib/playlistExtractor';
 import { universalSearch, searchCategorized, fetchEntityTracks, normalizeSearchText } from './lib/searchEngine';
@@ -154,11 +152,10 @@ const INITIAL_PLAYLISTS: Playlist[] = [
   }
 ];
 
-function getUserPlaylistStorageKey(userId?: string | null, email?: string | null): string {
-  if (!userId && !email) return 'montanha_playlists_guest';
-  const canonical = getCanonicalUserId(userId, email);
-  if (!canonical) return 'montanha_playlists_guest';
-  return `montanha_playlists_${canonical}`;
+function getUserPlaylistStorageKey(userId?: string | null): string {
+  if (!userId) return 'montanha_playlists_guest';
+  // A chave local é o `sub` da sessão autenticada — sem canonicalização.
+  return `montanha_playlists_${userId}`;
 }
 
 function loadInitialUserPlaylists(user: any): Playlist[] {
@@ -167,7 +164,7 @@ function loadInitialUserPlaylists(user: any): Playlist[] {
     return [];
   }
 
-  const userKey = getUserPlaylistStorageKey(user.id, user.email);
+  const userKey = getUserPlaylistStorageKey(user.id);
   try {
     const stored = localStorage.getItem(userKey);
     if (stored) {
@@ -175,24 +172,21 @@ function loadInitialUserPlaylists(user: any): Playlist[] {
       if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     }
 
-    // Compatibilidade retroativa EXCLUSIVA para o acervo do Coach Montanha (Alberto)
-    if (isAlbertoUser(user.id, user.email)) {
-      const canonical = getCanonicalUserId(user.id, user.email);
-      const possibleKeys = [
-        `able_playlists_${canonical}`,
-        'able_playlists_4541d773-99e4-4eda-9ff3-69c44a491764',
-        'able_playlists_08fd3ca5-dc9a-4363-be88-9847c648cd6c',
-        'able_playlists_d6e21a10-65dc-426b-a61e-62a03fe871d2',
-        'able_playlists_v2'
-      ];
-      for (const legacyKey of possibleKeys) {
-        const legacy = localStorage.getItem(legacyKey);
-        if (legacy) {
-          const parsedLegacy = JSON.parse(legacy);
-          if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
-            try { localStorage.setItem(userKey, legacy); } catch {}
-            return parsedLegacy;
-          }
+    // Compatibilidade retroativa: migra o acervo local antigo (chave legada
+    // `able_playlists_<próprio id>` ou `able_playlists_v2`) para a chave atual.
+    // Não há mais migração entre aparelhos de terceiros: cada usuário só lê o
+    // próprio acervo, identificado pelo `sub` da sessão autenticada.
+    const possibleKeys = [
+      `able_playlists_${user.id}`,
+      'able_playlists_v2'
+    ];
+    for (const legacyKey of possibleKeys) {
+      const legacy = localStorage.getItem(legacyKey);
+      if (legacy) {
+        const parsedLegacy = JSON.parse(legacy);
+        if (Array.isArray(parsedLegacy) && parsedLegacy.length > 0) {
+          try { localStorage.setItem(userKey, legacy); } catch {}
+          return parsedLegacy;
         }
       }
     }
@@ -695,7 +689,7 @@ export default function App() {
     } catch {}
     showToast(`Conectado como ${user.email}!`);
 
-    const userKey = getUserPlaylistStorageKey(user.id, user.email);
+    const userKey = getUserPlaylistStorageKey(user.id);
 
     try {
       // 2. Busca estritamente as playlists e estado de faixas do usuário na nuvem
@@ -739,7 +733,7 @@ export default function App() {
     showToast('Sincronizando com a nuvem...');
     try {
       const cloudLib = await fetchCloudLibrary(currentUser.id, currentUser.email);
-      const userKey = getUserPlaylistStorageKey(currentUser.id, currentUser.email);
+      const userKey = getUserPlaylistStorageKey(currentUser.id);
 
       if (cloudLib && Array.isArray(cloudLib.playlists) && cloudLib.playlists.length > 0) {
         setPlaylists((prev) => {
@@ -787,7 +781,7 @@ export default function App() {
           setPlayCounts((prev) => ({ ...prev, ...u.user_metadata.able_play_counts }));
         }
 
-        const userKey = getUserPlaylistStorageKey(u.id, u.email);
+        const userKey = getUserPlaylistStorageKey(u.id);
         fetchCloudLibrary(u.id, u.email).then((cloudLib) => {
           if (cloudLib && Array.isArray(cloudLib.playlists) && cloudLib.playlists.length > 0) {
             setPlaylists(cloudLib.playlists);
@@ -829,7 +823,7 @@ export default function App() {
           setPlayCounts((prev) => ({ ...prev, ...u.user_metadata.able_play_counts }));
         }
 
-        const userKey = getUserPlaylistStorageKey(u.id, u.email);
+        const userKey = getUserPlaylistStorageKey(u.id);
         fetchCloudLibrary(u.id, u.email).then((cloudLib) => {
           if (cloudLib && Array.isArray(cloudLib.playlists) && cloudLib.playlists.length > 0) {
             setPlaylists(cloudLib.playlists);
@@ -870,7 +864,7 @@ export default function App() {
         setPlaylists(cloudLib.playlists);
         setUnavailableSongIds(cloudLib.unavailableSongs || []);
         if (cloudLib.verifiedSongs?.length) setVerifiedSongIds(cloudLib.verifiedSongs);
-        const userKey = getUserPlaylistStorageKey(currentUser.id, currentUser.email);
+        const userKey = getUserPlaylistStorageKey(currentUser.id);
         try {
           localStorage.setItem(userKey, JSON.stringify(cloudLib.playlists));
           localStorage.setItem('montanha_unavailable_songs', JSON.stringify(cloudLib.unavailableSongs || []));
@@ -881,7 +875,7 @@ export default function App() {
           }
         } catch {}
       }
-    }, currentUser.email);
+    });
 
     // 2. Ao desbloquear a tela do celular ou retornar o foco na aba
     const handleVisibilityOrFocus = async () => {
@@ -891,7 +885,7 @@ export default function App() {
           setPlaylists(cloudLib.playlists);
           setUnavailableSongIds(cloudLib.unavailableSongs || []);
           if (cloudLib.verifiedSongs?.length) setVerifiedSongIds(cloudLib.verifiedSongs);
-          const userKey = getUserPlaylistStorageKey(currentUser.id, currentUser.email);
+          const userKey = getUserPlaylistStorageKey(currentUser.id);
           try {
             localStorage.setItem(userKey, JSON.stringify(cloudLib.playlists));
             localStorage.setItem('montanha_unavailable_songs', JSON.stringify(cloudLib.unavailableSongs || []));
@@ -974,7 +968,7 @@ export default function App() {
 
   // Persistência Imediata de Playlists no LocalStorage e Auto-Sync para Nuvem & Outros Aparelhos
   useEffect(() => {
-    const userKey = getUserPlaylistStorageKey(currentUser?.id, currentUser?.email);
+    const userKey = getUserPlaylistStorageKey(currentUser?.id);
     try {
       localStorage.setItem(userKey, JSON.stringify(playlists));
     } catch {}
@@ -1913,7 +1907,7 @@ export default function App() {
                 syncCloudPlaylists(currentUser.id, updated).catch(() => {});
               }
               try {
-                const userKey = getUserPlaylistStorageKey(currentUser?.id, currentUser?.email);
+                const userKey = getUserPlaylistStorageKey(currentUser?.id);
                 localStorage.setItem(userKey, JSON.stringify(updated));
               } catch {}
               return updated;
@@ -2532,7 +2526,7 @@ export default function App() {
         try {
           localStorage.setItem('montanha_scanned_playlist_ids', JSON.stringify(updatedCheckpointIds));
           localStorage.setItem('able_scanned_playlist_ids', JSON.stringify(updatedCheckpointIds));
-          const userKey = getUserPlaylistStorageKey(currentUser?.id, currentUser?.email);
+          const userKey = getUserPlaylistStorageKey(currentUser?.id);
           localStorage.setItem(userKey, JSON.stringify(updatedPlaylists));
         } catch {}
 
@@ -2642,7 +2636,7 @@ export default function App() {
         localStorage.setItem('able_unavailable_songs', JSON.stringify(unavArr));
         localStorage.setItem('montanha_verified_songs', JSON.stringify(verArr));
         localStorage.setItem('able_verified_songs', JSON.stringify(verArr));
-        const userKey = getUserPlaylistStorageKey(currentUser?.id, currentUser?.email);
+        const userKey = getUserPlaylistStorageKey(currentUser?.id);
         localStorage.setItem(userKey, JSON.stringify(updatedPlaylists));
       } catch {}
 
@@ -2689,7 +2683,7 @@ export default function App() {
               syncCloudPlaylists(currentUser.id, next, false, currentUser.email, unavailableSongIds.filter((id) => id !== song.id && id !== res.healedSong.id));
             }
             try {
-              const userKey = getUserPlaylistStorageKey(currentUser?.id, currentUser?.email);
+              const userKey = getUserPlaylistStorageKey(currentUser?.id);
               localStorage.setItem(userKey, JSON.stringify(next));
             } catch {}
             return next;
@@ -2734,7 +2728,7 @@ export default function App() {
         const { scannedAt, ...rest } = p;
         return rest;
       });
-      const userKey = getUserPlaylistStorageKey(currentUser?.id, currentUser?.email);
+      const userKey = getUserPlaylistStorageKey(currentUser?.id);
       try {
         localStorage.setItem(userKey, JSON.stringify(reset));
       } catch {}
@@ -2949,7 +2943,7 @@ export default function App() {
         const nextPlaylists = [extracted, ...playlists];
         setPlaylists(nextPlaylists);
         try {
-          const userKey = getUserPlaylistStorageKey(currentUser?.id, currentUser?.email);
+          const userKey = getUserPlaylistStorageKey(currentUser?.id);
           localStorage.setItem(userKey, JSON.stringify(nextPlaylists));
         } catch {}
         if (currentUser?.id) {

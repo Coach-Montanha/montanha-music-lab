@@ -1,27 +1,55 @@
+// /api/sync — sincronização de playlists no Supabase Storage.
+//
+// Segurança (correção dos achados críticos C1 e C3 da auditoria de 2026-12-05):
+// - Exige o JWT do Supabase Auth (Authorization: Bearer <access_token>). O
+//   `sub` do token, validado na Auth API do Supabase, é o ÚNICO identificador
+//   usado: cada usuário só lê e só escreve o próprio arquivo <userId>.json.
+// - A service_role vem SOMENTE da variável de ambiente
+//   SUPABASE_SERVICE_ROLE_KEY e nunca aparece em claro no código. Sem ela,
+//   a rota responde 503 — o sync fica indisponível, nunca inseguro.
+// - Não existe mais canonicalização por e-mail nem lista fixa de UUIDs: um
+//   e-mail contendo "alberto"/"coachmontanha" não dá acesso à biblioteca de
+//   ninguém, e não há espelhamento entre aparelhos de terceiros.
+// - Não há mais leitura via URL pública do bucket: o acesso ao Storage é
+//   feito com a service_role (endpoint autenticado).
+//
+// Manual do operador: configure SUPABASE_SERVICE_ROLE_KEY (valor NOVO,
+// gerado após revogar a chave vazada) nas variáveis de ambiente da Vercel.
+// Até lá, esta rota responde 503 e o app segue funcionando offline/local.
+
 const SUPABASE_URL = 'https://muryznvaxzszcffrbxpv.supabase.co';
-const SUPABASE_SERVICE_ROLE_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im11cnl6bnZheHpzemNmZnJieHB2Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NDQ0MTE2OSwiZXhwIjoyMTAwMDE3MTY5fQ.SpYzAP5ej1jUKyIPGSowyZrG_eeox50HmKnP1r81a24';
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
-const DEFAULT_ALBERTO_ID = '3f954063-c246-4989-8f48-dc84a12f5be3';
+function storageHeaders() {
+  return {
+    apikey: SUPABASE_SERVICE_ROLE_KEY,
+    Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+  };
+}
 
-// Conjunto de UUIDs e perfis vinculados ao ecossistema do Alberto (PC, Motorola, Redmi, Hotmail)
-const ALBERTO_ALIAS_IDS = new Set([
-  DEFAULT_ALBERTO_ID,
-  '4541d773-99e4-4eda-9ff3-69c44a491764', // Notebook / PC Edge
-  '08fd3ca5-dc9a-4363-be88-9847c648cd6c', // Celular Motorola Chrome
-  'd6e21a10-65dc-426b-a61e-62a03fe871d2', // Celular Redmi PWA
-  'c4c3571d-883f-4164-91e4-3f20cc8666fa'  // albertosarly@hotmail.com
-]);
+// Valida o JWT do usuário na Auth API do Supabase e devolve o `sub` dele.
+// Qualquer token inválido/expirado/ausente devolve null.
+async function getAuthenticatedUserId(req) {
+  const authHeader = req.headers?.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const accessToken = match[1].trim();
+  if (!accessToken) return null;
 
-function resolveCanonicalUserId(userId, email) {
-  if (userId && ALBERTO_ALIAS_IDS.has(userId)) return DEFAULT_ALBERTO_ID;
-  if (email) {
-    const em = email.toLowerCase().trim();
-    if (em.includes('alberto') || em.includes('coachmontanha')) {
-      return DEFAULT_ALBERTO_ID;
-    }
+  try {
+    const authResp = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: {
+        apikey: SUPABASE_SERVICE_ROLE_KEY,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!authResp.ok) return null;
+    const user = await authResp.json();
+    return typeof user?.id === 'string' && user.id ? user.id : null;
+  } catch {
+    return null;
   }
-  return userId || null;
 }
 
 export default async function handler(req, res) {
@@ -33,24 +61,29 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
 
-  // Identificação e canonicalização do perfil
-  let rawUserId = req.query?.userId || req.body?.userId;
-  const email = req.query?.email || req.body?.email;
-  const canonicalUserId = resolveCanonicalUserId(rawUserId, email);
+  // Sem a chave do servidor, o sync fica indisponível — nunca inseguro.
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    return res.status(503).json({ error: 'Sincronização indisponível no momento.' });
+  }
 
-  // GET: Recupera playlists da nuvem
+  // Autenticação obrigatória em GET e POST.
+  const userId = await getAuthenticatedUserId(req);
+  if (!userId) {
+    return res.status(401).json({ error: 'É necessário estar autenticado para sincronizar playlists.' });
+  }
+
+  // Se o cliente informar um userId, ele precisa ser o dono do token.
+  const requestedUserId = req.query?.userId || req.body?.userId;
+  if (requestedUserId && requestedUserId !== userId) {
+    return res.status(403).json({ error: 'Você só pode sincronizar a sua própria biblioteca.' });
+  }
+
+  // GET: Recupera as playlists da nuvem (somente as do usuário autenticado).
   if (req.method === 'GET') {
-    if (!canonicalUserId) {
-      return res.status(200).json({ playlists: [], message: 'Nenhum perfil especificado' });
-    }
-
     try {
-      // 1. Tenta buscar do Storage canônico (${canonicalUserId}.json)
       const storageResp = await fetch(
-        `${SUPABASE_URL}/storage/v1/object/public/music-playlists/${canonicalUserId}.json?t=${Date.now()}`,
-        {
-          headers: { apikey: SUPABASE_SERVICE_ROLE_KEY }
-        }
+        `${SUPABASE_URL}/storage/v1/object/music-playlists/${userId}.json?t=${Date.now()}`,
+        { headers: { apikey: SUPABASE_SERVICE_ROLE_KEY } }
       );
       if (storageResp.ok) {
         const sData = await storageResp.json();
@@ -60,40 +93,18 @@ export default async function handler(req, res) {
             synced_at: sData.synced_at,
             unavailable_songs: Array.isArray(sData.unavailable_songs) ? sData.unavailable_songs : [],
             verified_songs: Array.isArray(sData.verified_songs) ? sData.verified_songs : [],
-            canonicalUserId
+            userId,
           });
         }
       }
 
-      // 2. Se for Alberto e ainda não estiver no arquivo canônico, tenta fallback nos aliases
-      if (canonicalUserId === DEFAULT_ALBERTO_ID) {
-        for (const aliasId of ALBERTO_ALIAS_IDS) {
-          const aliasResp = await fetch(
-            `${SUPABASE_URL}/storage/v1/object/public/music-playlists/${aliasId}.json?t=${Date.now()}`,
-            { headers: { apikey: SUPABASE_SERVICE_ROLE_KEY } }
-          );
-          if (aliasResp.ok) {
-            const aData = await aliasResp.json();
-            if (Array.isArray(aData?.playlists) && aData.playlists.length > 0) {
-              return res.status(200).json({
-                playlists: aData.playlists,
-                synced_at: aData.synced_at,
-                unavailable_songs: Array.isArray(aData.unavailable_songs) ? aData.unavailable_songs : [],
-                verified_songs: Array.isArray(aData.verified_songs) ? aData.verified_songs : [],
-                canonicalUserId
-              });
-            }
-          }
-        }
-      }
-
-      return res.status(200).json({ playlists: [], synced_at: null, canonicalUserId });
+      return res.status(200).json({ playlists: [], synced_at: null, userId });
     } catch (e) {
       return res.status(500).json({ error: e.message });
     }
   }
 
-  // POST: Salva playlists na nuvem de forma atômica e espelha para todos os aparelhos
+  // POST: Salva as playlists na nuvem (somente as do usuário autenticado).
   if (req.method === 'POST') {
     try {
       const body = req.body || {};
@@ -101,54 +112,38 @@ export default async function handler(req, res) {
       const unavailableSongs = Array.isArray(body.unavailable_songs) ? body.unavailable_songs : [];
       const verifiedSongs = Array.isArray(body.verified_songs) ? body.verified_songs : [];
 
-      if (!canonicalUserId) {
-        return res.status(401).json({ error: 'É necessário estar autenticado para sincronizar playlists.' });
-      }
-
       if (!Array.isArray(playlists)) {
         return res.status(400).json({ error: 'Playlists deve ser um array' });
       }
 
       const syncedAt = new Date().toISOString();
-
-      // Se o usuário for Alberto, vamos salvar no canônico E espelhar em todos os aliases
-      const targetIds = (canonicalUserId === DEFAULT_ALBERTO_ID)
-        ? Array.from(ALBERTO_ALIAS_IDS)
-        : [canonicalUserId];
-
       const payload = JSON.stringify({
         playlists,
         unavailable_songs: unavailableSongs,
         verified_songs: verifiedSongs,
         synced_at: syncedAt,
-        updated_by: rawUserId || canonicalUserId
+        updated_by: userId,
       });
 
-      // Salva em paralelo para garantir propagação instantânea em todos os dispositivos
-      await Promise.all(
-        targetIds.map(async (tId) => {
-          try {
-            await fetch(`${SUPABASE_URL}/storage/v1/object/music-playlists/${tId}.json`, {
-              method: 'POST',
-              headers: {
-                apikey: SUPABASE_SERVICE_ROLE_KEY,
-                Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
-                'Content-Type': 'application/json',
-                'x-upsert': 'true'
-              },
-              body: payload
-            });
-          } catch (uploadErr) {
-            console.error(`[Cloud Sync Mirror Err: ${tId}]`, uploadErr);
-          }
-        })
-      );
+      const uploadResp = await fetch(`${SUPABASE_URL}/storage/v1/object/music-playlists/${userId}.json`, {
+        method: 'POST',
+        headers: {
+          ...storageHeaders(),
+          'Content-Type': 'application/json',
+          'x-upsert': 'true',
+        },
+        body: payload,
+      });
+
+      if (!uploadResp.ok) {
+        return res.status(502).json({ error: 'Não foi possível salvar as playlists na nuvem.' });
+      }
 
       return res.status(200).json({
         success: true,
-        canonicalUserId,
+        userId,
         count: playlists.length,
-        synced_at: syncedAt
+        synced_at: syncedAt,
       });
     } catch (e) {
       return res.status(500).json({ error: e.message });

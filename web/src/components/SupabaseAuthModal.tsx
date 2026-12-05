@@ -110,65 +110,51 @@ export const SupabaseAuthModal: React.FC<SupabaseAuthModalProps> = ({
         setTimeout(() => onClose(), 600);
       } else {
         const displayName = name.trim() || usernameInput.trim() || 'Usuário Montanha';
-        
-        // Chamada ao backend para criar com email auto-confirmado instantaneamente
-        try {
-          const apiRes = await fetch('/api/signup', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              login: usernameInput.trim().toLowerCase(),
-              password,
-              name: displayName
-            })
-          });
-          const apiJson = await apiRes.json();
-          if (!apiRes.ok) {
-            throw new Error(apiJson.error || 'Erro ao registrar usuário.');
-          }
-        } catch (apiErr: any) {
-          if (apiErr.message && apiErr.message.includes('em uso')) {
-            throw apiErr;
-          }
-          // Fallback para registro direto no Supabase
-          const { error: signUpError } = await supabase.auth.signUp({
-            email: canonicalEmail,
-            password,
-            options: {
-              data: {
-                name: displayName,
-                username: usernameInput.trim().toLowerCase()
-              }
-            }
-          });
-          if (signUpError) {
-            if (signUpError.message.toLowerCase().includes('rate limit') || signUpError.message.toLowerCase().includes('fetch')) {
-              const fallbackUser: any = {
-                id: 'user-' + usernameInput.trim().toLowerCase(),
-                email: canonicalEmail,
-                user_metadata: { name: displayName }
-              };
-              onUserChange(fallbackUser);
-              setSuccessMessage('Acesso liberado com sucesso!');
-              setTimeout(() => onClose(), 600);
-              return;
-            }
-            if (!signUpError.message.includes('already registered')) {
-              throw signUpError;
+
+        // Cadastro direto no Supabase Auth (signup nativo). A antiga rota
+        // /api/signup criava usuários via Admin API com a service_role, sem
+        // CAPTCHA/rate-limit e com e-mail falso — ela foi removida (C4).
+        // Atenção: se a confirmação de e-mail estiver ativa no Supabase, a
+        // conta precisa ser confirmada antes do login; como os logins aqui
+        // usam e-mail sintético (@montanha.com, sem caixa postal real), o
+        // recomendado é DESATIVAR "Confirm email" no painel do Supabase
+        // (Authentication → Providers → Email) — ver o PR.
+        const { error: signUpError } = await supabase.auth.signUp({
+          email: canonicalEmail,
+          password,
+          options: {
+            data: {
+              name: displayName,
+              username: usernameInput.trim().toLowerCase()
             }
           }
+        });
+        if (signUpError) {
+          if (
+            signUpError.message.toLowerCase().includes('already registered') ||
+            signUpError.message.toLowerCase().includes('already exists')
+          ) {
+            throw new Error('Este login já está em uso. Se você já tem conta, clique na aba "Entrar".');
+          }
+          throw signUpError;
         }
 
-        // Login automático imediato pós-cadastro
-        const { data: loginData } = await supabase.auth.signInWithPassword({
+        // Login automático imediato pós-cadastro (só funciona se o e-mail já
+        // estiver confirmado no Supabase; senão, pede a confirmação).
+        const { data: loginData, error: loginError } = await supabase.auth.signInWithPassword({
           email: canonicalEmail,
           password
         });
-        const authenticatedUser = loginData?.user || {
-          id: 'user-' + usernameInput.trim().toLowerCase(),
-          email: canonicalEmail,
-          user_metadata: { name: displayName }
-        };
+        if (loginError && loginError.message.includes('Email not confirmed')) {
+          setSuccessMessage('Conta criada! Confirme seu e-mail para entrar.');
+          setTimeout(() => onClose(), 1500);
+          return;
+        }
+        if (loginError) throw loginError;
+        const authenticatedUser = loginData?.user;
+        if (!authenticatedUser) {
+          throw new Error('Conta criada, mas não foi possível entrar automaticamente. Tente entrar na aba "Entrar".');
+        }
         onUserChange(authenticatedUser as any);
         setSuccessMessage('Conta criada com sucesso! Acessando aplicativo...');
         setTimeout(() => onClose(), 600);

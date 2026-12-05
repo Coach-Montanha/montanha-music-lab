@@ -3,8 +3,14 @@
 // Limpa faixas indisponíveis e sincroniza 100% das 64 playlists no Supabase Storage
 
 const SUPABASE_URL = 'https://muryznvaxzszcffrbxpv.supabase.co';
-const SUPABASE_SERVICE_ROLE_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im11cnl6bnZheHpzemNmZnJieHB2Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NDQ0MTE2OSwiZXhwIjoyMTAwMDE3MTY5fQ.SpYzAP5ej1jUKyIPGSowyZrG_eeox50HmKnP1r81a24';
+// A service_role NUNCA vai em claro no código: rode com a variável de
+// ambiente SUPABASE_SERVICE_ROLE_KEY setada (valor NOVO, após revogar a
+// chave vazada). Ex.: SUPABASE_SERVICE_ROLE_KEY=... node scripts/autocura.mjs
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+if (!SUPABASE_SERVICE_ROLE_KEY) {
+  console.error('SUPABASE_SERVICE_ROLE_KEY não definida. Defina a variável de ambiente e rode novamente.');
+  process.exit(1);
+}
 
 const ALBERTO_CANONICAL_ID = '3f954063-c246-4989-8f48-dc84a12f5be3';
 const ALBERTO_ALIAS_IDS = [
