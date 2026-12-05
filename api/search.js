@@ -27,7 +27,7 @@ export default async function handler(req, res) {
 
       const tracksResp = await fetch(fetchUrl, {
         headers: { 'User-Agent': 'Mozilla/5.0' },
-        signal: AbortSignal.timeout(6000)
+        signal: AbortSignal.timeout(8000)
       });
 
       if (!tracksResp.ok) {
@@ -77,7 +77,7 @@ export default async function handler(req, res) {
       fetchPromises.push(
         fetch(`https://api.deezer.com/search/track?q=${encodeURIComponent(query)}&limit=25`, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
-          signal: AbortSignal.timeout(4500)
+          signal: AbortSignal.timeout(7000)
         })
           .then((r) => (r.ok ? r.json() : { data: [] }))
           .then((data) => ({
@@ -101,7 +101,7 @@ export default async function handler(req, res) {
       fetchPromises.push(
         fetch(`https://api.deezer.com/search/album?q=${encodeURIComponent(query)}&limit=15`, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
-          signal: AbortSignal.timeout(4500)
+          signal: AbortSignal.timeout(7000)
         })
           .then((r) => (r.ok ? r.json() : { data: [] }))
           .then((data) => ({
@@ -124,7 +124,7 @@ export default async function handler(req, res) {
       fetchPromises.push(
         fetch(`https://api.deezer.com/search/artist?q=${encodeURIComponent(query)}&limit=12`, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
-          signal: AbortSignal.timeout(4500)
+          signal: AbortSignal.timeout(7000)
         })
           .then((r) => (r.ok ? r.json() : { data: [] }))
           .then((data) => ({
@@ -147,7 +147,7 @@ export default async function handler(req, res) {
       fetchPromises.push(
         fetch(`https://api.deezer.com/search/playlist?q=${encodeURIComponent(query)}&limit=15`, {
           headers: { 'User-Agent': 'Mozilla/5.0' },
-          signal: AbortSignal.timeout(4500)
+          signal: AbortSignal.timeout(7000)
         })
           .then((r) => (r.ok ? r.json() : { data: [] }))
           .then((data) => ({

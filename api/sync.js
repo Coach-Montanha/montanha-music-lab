@@ -1,6 +1,4 @@
-const SUPABASE_URL = 'https://muryznvaxzszcffrbxpv.supabase.co';
-const SUPABASE_SERVICE_ROLE_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im11cnl6bnZheHpzemNmZnJieHB2Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NDQ0MTE2OSwiZXhwIjoyMTAwMDE3MTY5fQ.SpYzAP5ej1jUKyIPGSowyZrG_eeox50HmKnP1r81a24';
+const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://muryznvaxzszcffrbxpv.supabase.co';
 
 const DEFAULT_ALBERTO_ID = '3f954063-c246-4989-8f48-dc84a12f5be3';
 
@@ -24,8 +22,41 @@ function resolveCanonicalUserId(userId, email) {
   return userId || null;
 }
 
+function isAllowedOrigin(origin = '') {
+  if (!origin) return false;
+  return (
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/i.test(origin)
+  );
+}
+
+async function verifySupabaseJwt(authHeader, serviceRoleKey) {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  try {
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: {
+        apikey: serviceRoleKey,
+        Authorization: `Bearer ${token}`
+      },
+      signal: AbortSignal.timeout(5000)
+    });
+    if (!resp.ok) return null;
+    const user = await resp.json();
+    return user && user.id ? user : null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+  const origin = req.headers?.origin || '';
+  if (isAllowedOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
@@ -33,10 +64,19 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
 
-  // Identificação e canonicalização do perfil
-  let rawUserId = req.query?.userId || req.body?.userId;
-  const email = req.query?.email || req.body?.email;
-  const canonicalUserId = resolveCanonicalUserId(rawUserId, email);
+  const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!SUPABASE_SERVICE_ROLE_KEY) {
+    return res.status(500).json({ error: 'Configuração de servidor ausente (SUPABASE_SERVICE_ROLE_KEY).' });
+  }
+
+  // Autenticação obrigatória via JWT Supabase (bloqueia acesso não autenticado / IDOR)
+  const verifiedUser = await verifySupabaseJwt(req.headers?.authorization || '', SUPABASE_SERVICE_ROLE_KEY);
+  if (!verifiedUser) {
+    return res.status(401).json({ error: 'Token de autenticação ausente ou inválido.' });
+  }
+
+  const rawUserId = verifiedUser.id;
+  const canonicalUserId = resolveCanonicalUserId(verifiedUser.id, verifiedUser.email);
 
   // GET: Recupera playlists da nuvem
   if (req.method === 'GET') {
@@ -47,9 +87,12 @@ export default async function handler(req, res) {
     try {
       // 1. Tenta buscar do Storage canônico (${canonicalUserId}.json)
       const storageResp = await fetch(
-        `${SUPABASE_URL}/storage/v1/object/public/music-playlists/${canonicalUserId}.json?t=${Date.now()}`,
+        `${SUPABASE_URL}/storage/v1/object/authenticated/music-playlists/${canonicalUserId}.json?t=${Date.now()}`,
         {
-          headers: { apikey: SUPABASE_SERVICE_ROLE_KEY }
+          headers: {
+            apikey: SUPABASE_SERVICE_ROLE_KEY,
+            Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+          }
         }
       );
       if (storageResp.ok) {
@@ -69,8 +112,13 @@ export default async function handler(req, res) {
       if (canonicalUserId === DEFAULT_ALBERTO_ID) {
         for (const aliasId of ALBERTO_ALIAS_IDS) {
           const aliasResp = await fetch(
-            `${SUPABASE_URL}/storage/v1/object/public/music-playlists/${aliasId}.json?t=${Date.now()}`,
-            { headers: { apikey: SUPABASE_SERVICE_ROLE_KEY } }
+            `${SUPABASE_URL}/storage/v1/object/authenticated/music-playlists/${aliasId}.json?t=${Date.now()}`,
+            {
+              headers: {
+                apikey: SUPABASE_SERVICE_ROLE_KEY,
+                Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
+              }
+            }
           );
           if (aliasResp.ok) {
             const aData = await aliasResp.json();

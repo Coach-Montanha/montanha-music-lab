@@ -158,11 +158,17 @@ export async function syncCloudPlaylists(
   const canonicalId = getCanonicalUserId(userId, email);
   if (!canonicalId) return;
 
-  // 1. Tenta via API Serverless /api/sync com canonicalId
+  // 1. Tenta via API Serverless /api/sync com canonicalId e token JWT autenticado
   try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData?.session?.access_token;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (accessToken) {
+      headers['Authorization'] = `Bearer ${accessToken}`;
+    }
     const res = await fetch('/api/sync', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         userId: canonicalId,
         email,
@@ -202,9 +208,16 @@ export async function fetchCloudLibrary(userId?: string, email?: string): Promis
   const canonicalId = getCanonicalUserId(userId, email);
   if (!canonicalId) return null;
 
-  // 1. Tenta via API Serverless /api/sync?userId=...
+  // 1. Tenta via API Serverless /api/sync?userId=... com token JWT autenticado
   try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData?.session?.access_token;
+    const headers: Record<string, string> = {};
+    if (accessToken) {
+      headers['Authorization'] = `Bearer ${accessToken}`;
+    }
     const res = await fetch(`/api/sync?userId=${encodeURIComponent(canonicalId)}&email=${encodeURIComponent(email || '')}`, {
+      headers,
       signal: AbortSignal.timeout(6000)
     });
     if (res.ok) {

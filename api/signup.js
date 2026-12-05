@@ -25,9 +25,10 @@ export default async function handler(req, res) {
     const canonicalEmail = `${cleaned || 'usuario'}@montanha.com`;
 
     const SUPABASE_URL = process.env.VITE_SUPABASE_URL || 'https://muryznvaxzszcffrbxpv.supabase.co';
-    const SERVICE_KEY =
-      process.env.SUPABASE_SERVICE_ROLE_KEY ||
-      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im11cnl6bnZheHpzemNmZnJieHB2Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NDQ0MTE2OSwiZXhwIjoyMTAwMDE3MTY5fQ.SpYzAP5ej1jUKyIPGSowyZrG_eeox50HmKnP1r81a24';
+    const SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!SERVICE_KEY) {
+      return res.status(500).json({ error: 'Configuração de servidor ausente (SUPABASE_SERVICE_ROLE_KEY).' });
+    }
 
     const response = await fetch(`${SUPABASE_URL}/auth/v1/admin/users`, {
       method: 'POST',
