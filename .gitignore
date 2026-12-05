@@ -91,6 +91,8 @@ installer.exe
 
 # secrets
 *.env
+*.jks
+*.keystore
 lib/collections/env.g.dart
 help.txt
 
