@@ -30,13 +30,17 @@ export default async function handler(req, res) {
       return res.status(500).json({ error: 'Configuração de servidor ausente (SUPABASE_SERVICE_ROLE_KEY).' });
     }
 
+    const headers = {
+      apikey: SERVICE_KEY,
+      'Content-Type': 'application/json'
+    };
+    if (!SERVICE_KEY.startsWith('sb_secret_') && !SERVICE_KEY.startsWith('sb_publishable_')) {
+      headers.Authorization = `Bearer ${SERVICE_KEY}`;
+    }
+
     const response = await fetch(`${SUPABASE_URL}/auth/v1/admin/users`, {
       method: 'POST',
-      headers: {
-        apikey: SERVICE_KEY,
-        Authorization: `Bearer ${SERVICE_KEY}`,
-        'Content-Type': 'application/json'
-      },
+      headers,
       body: JSON.stringify({
         email: canonicalEmail,
         password: password,

@@ -31,6 +31,14 @@ function isAllowedOrigin(origin = '') {
   );
 }
 
+function buildSupabaseServiceHeaders(serviceKey, extra = {}) {
+  const headers = { apikey: serviceKey, ...extra };
+  if (serviceKey && !serviceKey.startsWith('sb_secret_') && !serviceKey.startsWith('sb_publishable_')) {
+    headers.Authorization = `Bearer ${serviceKey}`;
+  }
+  return headers;
+}
+
 async function verifySupabaseJwt(authHeader, serviceRoleKey) {
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
@@ -89,10 +97,7 @@ export default async function handler(req, res) {
       const storageResp = await fetch(
         `${SUPABASE_URL}/storage/v1/object/authenticated/music-playlists/${canonicalUserId}.json?t=${Date.now()}`,
         {
-          headers: {
-            apikey: SUPABASE_SERVICE_ROLE_KEY,
-            Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
-          }
+          headers: buildSupabaseServiceHeaders(SUPABASE_SERVICE_ROLE_KEY)
         }
       );
       if (storageResp.ok) {
@@ -114,10 +119,7 @@ export default async function handler(req, res) {
           const aliasResp = await fetch(
             `${SUPABASE_URL}/storage/v1/object/authenticated/music-playlists/${aliasId}.json?t=${Date.now()}`,
             {
-              headers: {
-                apikey: SUPABASE_SERVICE_ROLE_KEY,
-                Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`
-              }
+              headers: buildSupabaseServiceHeaders(SUPABASE_SERVICE_ROLE_KEY)
             }
           );
           if (aliasResp.ok) {
@@ -178,12 +180,10 @@ export default async function handler(req, res) {
           try {
             await fetch(`${SUPABASE_URL}/storage/v1/object/music-playlists/${tId}.json`, {
               method: 'POST',
-              headers: {
-                apikey: SUPABASE_SERVICE_ROLE_KEY,
-                Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+              headers: buildSupabaseServiceHeaders(SUPABASE_SERVICE_ROLE_KEY, {
                 'Content-Type': 'application/json',
                 'x-upsert': 'true'
-              },
+              }),
               body: payload
             });
           } catch (uploadErr) {
