@@ -233,15 +233,16 @@ export async function fetchCloudLibrary(userId?: string, email?: string): Promis
     }
   } catch {}
 
-  // 2. Tenta diretamente do Supabase Storage Público (${canonicalId}.json)
+  // 2. Fallback autenticado via SDK do Supabase Storage (funciona com bucket Private + RLS)
   try {
-    const storageRes = await fetch(`${SUPABASE_URL}/storage/v1/object/public/music-playlists/${canonicalId}.json?t=${Date.now()}`, {
-      signal: AbortSignal.timeout(5000)
-    });
-    if (storageRes.ok) {
-      const sData = await storageRes.json();
+    const { data: blob, error } = await supabase.storage
+      .from('music-playlists')
+      .download(`${canonicalId}.json`);
+    if (!error && blob) {
+      const text = await blob.text();
+      const sData = JSON.parse(text);
       if (Array.isArray(sData.playlists) && sData.playlists.length > 0) {
-        console.log(`[Cloud Pull] ${sData.playlists.length} playlists recuperadas do Storage!`);
+        console.log(`[Cloud Pull] ${sData.playlists.length} playlists recuperadas do Storage autenticado!`);
         return {
           playlists: sData.playlists,
           unavailableSongs: Array.isArray(sData.unavailable_songs) ? sData.unavailable_songs : [],

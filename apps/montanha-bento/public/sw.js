@@ -1,5 +1,5 @@
 // Service Worker para Montanha Music PWA - Network First com Cache Estático Same-Origin
-const CACHE_NAME = 'montanha-music-v15-audit-fix';
+const CACHE_NAME = 'montanha-music-v16-secure-sync';
 
 self.addEventListener('install', () => {
   self.skipWaiting();
