@@ -1,3 +1,5 @@
+> **Montanha Music Lab — leia isto primeiro:** este README é o do upstream Spotube. O mapa das partes Montanha (MusFy, Bento, sync, Supabase, deploys) está em [docs/MONTANHA.md](docs/MONTANHA.md) e a arquitetura das 3 frentes em [ARCHITECTURE.md](ARCHITECTURE.md).
+
 <div align="center">
   <img width="600" src="assets/branding/spotube_banner.png" alt="Spotube Logo">
 
