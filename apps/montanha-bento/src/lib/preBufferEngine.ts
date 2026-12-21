@@ -171,7 +171,8 @@ class PreBufferEngine {
         song.name,
         song.artist,
         song.audioUrl,
-        song.id
+        song.id,
+        song.duration
       );
 
       if (signal.aborted || streamRes.kind === 'unavailable') return;

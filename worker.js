@@ -103,7 +103,9 @@ function isFakeCover(title, query) {
     "slowed", "reverb", "nightcore", "sped up", "8d audio", "full album", "live at",
     "remix", "parody", "lofi", "lo-fi", "cover", "ao vivo", "acoustic",
     "mashup", "type beat", "reaction", "bass boosted", "chopped", "screwed",
-    "guitar cover", "piano cover", "drum cover", "live session"
+    "guitar cover", "piano cover", "drum cover", "live session",
+    "folk version", "irish folk", "movie version", "movie mix", "pitched",
+    "filtered", "bootleg", "rework", "remake", "instrumental"
   ];
   return badMarkers.some((m) => lower.includes(m) && !qLower.includes(m));
 }
@@ -112,7 +114,8 @@ function isDurationCompatible(candidateDuration, expectedDuration) {
   const exp = Number(expectedDuration) || 0;
   const cand = Number(candidateDuration) || 0;
   if (exp <= 45 || cand <= 0) return true;
-  return Math.abs(cand - exp) / exp <= 0.45;
+  const maxDiff = Math.min(25, Math.max(12, exp * 0.15));
+  return Math.abs(cand - exp) <= maxDiff;
 }
 
 function sameSong(title, artist, cand, expectedDuration = 0) {
@@ -230,6 +233,21 @@ async function resolveSoundCloud(title, artist, expectedDuration = 0) {
       if (!isTitleMatch(item.title, cleanT)) continue;
       const itemDurSec = Math.round(item.duration / 1000);
       if (!isDurationCompatible(itemDurSec, expectedDuration)) continue;
+
+      // Exige uploader verificado ou canal oficial com nome exato do artista (bloqueia covers/versões de fãs)
+      const uploaderNorm = norm(item.user?.username || "");
+      const isExactArtistChannel = candidates.some((c) => norm(c) && uploaderNorm === norm(c));
+      if (!item.user?.verified && !isExactArtistChannel) continue;
+
+      // Rejeita qualificadores extras entre parênteses/colchetes não presentes no título original (ex: "(Edit)", "(Version)", "(Mix)")
+      const extraParenMatch = (item.title || "").match(/\(([^)]+)\)|\[([^\]]+)\]/g) || [];
+      const titleLower = (title || "").toLowerCase();
+      const hasSuspiciousParen = extraParenMatch.some((seg) => {
+        const inner = seg.slice(1, -1).toLowerCase();
+        if (titleLower.includes(inner)) return false;
+        return /(version|mix|edit|flip|live|demo|extended|radio|club|dub|vip|session|tour|tribute)/i.test(inner);
+      });
+      if (hasSuspiciousParen) continue;
 
       const haystack = `${item.title || ""} ${item.user?.username || ""} ${item.publisher_metadata?.artist || ""}`;
       if (candidates.length > 0 && !isArtistMatch(haystack, candidates)) continue;

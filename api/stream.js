@@ -39,8 +39,8 @@ function isDurationCompatible(candidateDuration, expectedDuration) {
   const exp = Number(expectedDuration) || 0;
   const cand = Number(candidateDuration) || 0;
   if (exp <= 45 || cand <= 0) return true;
-  const ratio = Math.abs(cand - exp) / exp;
-  return ratio <= 0.45;
+  const maxDiff = Math.min(25, Math.max(12, exp * 0.15));
+  return Math.abs(cand - exp) <= maxDiff;
 }
 
 function sameSong(title, artist, cand, expectedDuration = 0) {
